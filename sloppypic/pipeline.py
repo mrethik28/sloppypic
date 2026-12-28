@@ -133,6 +133,8 @@ class Run:
     request: str
     out: Path
     fixes: int = FIX_ROUNDS
+    images: list[Path] = field(default_factory=list)
+    style: str = ""
     cost: float = 0.0
     started: float = field(default_factory=time.monotonic)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -168,7 +170,17 @@ def research(run: Run) -> dict:
         about, _ = card("personas", name)
         people.append(f"{name}: suits {about['suits']}. Avoid for {about['avoid']}.")
     prompt = fill("research", request=run.request, persona_list=bullets(people))
-    return run.ask(prompt, llm.OPUS, schema=RESEARCH, web=True).data
+    if run.style:
+        prompt += (
+            f"\n# Client's chosen style\nThe client explicitly chose {run.style}. "
+            "Every designer must use this style; only their ideas should differ.\n"
+        )
+    if run.images:
+        prompt += (
+            "\n# Reference images\nThe attached images are client references. "
+            "Describe useful visual facts from them; do not assume they are layouts to copy.\n"
+        )
+    return run.ask(prompt, llm.OPUS, schema=RESEARCH, web=True, images=tuple(run.images)).data
 
 
 def write_brief(run: Run, name: str, findings: dict, taken: list[dict], fuse: bool) -> dict:
@@ -179,27 +191,31 @@ def write_brief(run: Run, name: str, findings: dict, taken: list[dict], fuse: bo
     ]
     shared = {key: value for key, value in findings.items() if key != "personas"}
     used = {style for b in taken for style in b["styles"]}
-    free = [style for style in STYLES if style not in used]
+    free = [run.style] if run.style else [style for style in STYLES if style not in used]
     catalog = []
     for style in free:
         about, body = card("styles", style)
         catalog.append(
             f"{style}: {body.split(chr(10))[0]} Suits {about['suits']}. Avoid for {about['avoid']}."
         )
-    count = "one style"
-    if fuse:
+    count = "the client's chosen style"
+    if fuse and not run.style:
         count = "two styles to fuse (the first leads, the second does one job the first can't)"
+    elif not run.style:
+        count = "one style"
     brief = checked_brief(
         run,
         name,
         "taste",
-        brief_schema(2 if fuse else 1, free),
+        brief_schema(1 if run.style else 2 if fuse else 1, free),
         persona=card("personas", name)[1],
         research=json.dumps(shared, indent=2, ensure_ascii=False),
         taken=bullets(ideas),
         styles=bullets(catalog),
         count=count,
     )
+    if run.style:
+        brief["styles"] = [run.style]
     return {"persona": name, **brief}
 
 
@@ -300,9 +316,18 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
     }
 
 
-def make(request: str, out: Path, fuse: bool = False, fixes: int = FIX_ROUNDS) -> list[dict]:
+def make(
+    request: str,
+    out: Path,
+    fuse: bool = False,
+    fixes: int = FIX_ROUNDS,
+    images: list[Path] | None = None,
+    style: str = "",
+) -> list[dict]:
+    if style and style not in STYLES:
+        raise ValueError(f"Unknown style: {style}")
     out.mkdir(parents=True, exist_ok=True)
-    run = Run(request.strip(), out, fixes)
+    run = Run(request.strip(), out, fixes, images=list(images or []), style=style)
     (out / "request.txt").write_text(run.request + "\n")
     run.log("researching")
     findings = run.saved("research.json", lambda: research(run))

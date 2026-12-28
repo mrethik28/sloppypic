@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>New poster · SloppyPic</title>
+  <style>
+    :root { color-scheme: light; --ink:#20201d; --muted:#6d6b63; --paper:#f5f2e9; --line:#d8d2c4; --accent:#e8512d; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.5 system-ui,sans-serif; }
+    main { width:min(760px, calc(100% - 32px)); margin:48px auto 80px; }
+    .eyebrow { color:var(--accent); font-size:12px; font-weight:750; letter-spacing:.14em; text-transform:uppercase; }
+    h1 { max-width:620px; margin:10px 0 8px; font:clamp(36px,7vw,64px)/1.02 Georgia,serif; letter-spacing:-.035em; }
+    .intro { margin:0 0 32px; color:var(--muted); }
+    section { margin-top:28px; }
+    h2 { margin:0 0 10px; font-size:14px; letter-spacing:.02em; }
+    textarea,input,select { width:100%; border:1px solid var(--line); border-radius:10px; background:#fffdf8; color:inherit; font:inherit; padding:12px 14px; }
+    textarea { min-height:130px; resize:vertical; font-size:18px; }
+    textarea:focus,input:focus,select:focus { outline:2px solid var(--accent); outline-offset:2px; }
+    details { margin-top:12px; }
+    summary { width:max-content; cursor:pointer; color:var(--muted); font-size:14px; }
+    .details { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:14px; }
+    label span { display:block; margin:0 0 5px; color:var(--muted); font-size:12px; }
+    #drop-zone { display:grid; place-items:center; min-height:116px; border:1.5px dashed #aaa393; border-radius:12px; background:#ffffff70; text-align:center; cursor:pointer; transition:.15s; }
+    #drop-zone.dragging { border-color:var(--accent); background:#fff4ed; }
+    #drop-zone strong { display:block; }
+    #drop-zone small { color:var(--muted); }
+    #file-input { position:absolute; width:1px; height:1px; opacity:0; }
+    #previews { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; margin:12px 0 0; padding:0; list-style:none; }
+    #previews li { position:relative; min-width:0; }
+    #previews img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:8px; background:#ddd; }
+    .remove { position:absolute; top:4px; right:4px; width:26px; height:26px; border:0; border-radius:50%; background:#20201ddd; color:white; cursor:pointer; }
+    .upload-state { display:block; overflow:hidden; color:var(--muted); font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+    .style-row { display:flex; gap:10px; align-items:end; }
+    .style-row label { flex:1; }
+    #style-note { flex:1; margin:0 0 10px; color:var(--muted); font-size:13px; }
+    #review { border-top:1px solid var(--line); padding-top:22px; }
+    #summary { margin:0; white-space:pre-wrap; }
+    #review-meta { color:var(--muted); font-size:14px; }
+    .actions { display:flex; align-items:center; gap:16px; margin-top:22px; }
+    button.primary { border:0; border-radius:999px; background:var(--ink); color:white; padding:13px 24px; font:700 15px system-ui; cursor:pointer; }
+    button.primary:disabled { cursor:not-allowed; opacity:.45; }
+    #message { margin:0; color:var(--accent); font-size:14px; }
+    #job { margin-top:24px; padding:18px; border-radius:12px; background:#e8e2d4; }
+    #job a { color:inherit; font-weight:700; }
+    [hidden] { display:none !important; }
+    @media (max-width:600px) { main{margin-top:28px}.details{grid-template-columns:1fr}.style-row{display:block}#style-note{margin-top:8px}#previews{grid-template-columns:repeat(3,1fr)} }
+  </style>
+  <script src="/static/intake.js" defer></script>
+</head>
+<body>
+<main>
+  <div class="eyebrow">SloppyPic · New poster</div>
+  <h1>Tell us what needs to be on the wall.</h1>
+  <p class="intro">A rough note is enough. Add only the details that matter; the studio will find the ideas.</p>
+
+  <form id="intake-form">
+    <section>
+      <h2><label for="request">What are we making?</label></h2>
+      <textarea id="request" name="request" required placeholder="A poster for our neighborhood film night…"></textarea>
+      <details>
+        <summary>Add useful details</summary>
+        <div class="details">
+          <label><span>Purpose or audience</span><input id="purpose" placeholder="Neighbors, especially families"></label>
+          <label><span>Required words, exactly</span><input id="required-text" placeholder="Film Night · Bring a blanket"></label>
+          <label><span>Date and place</span><input id="date-place" placeholder="19 January, Hobart Rd"></label>
+          <label><span>Tone</span><input id="tone" placeholder="Warm, a little strange, not corporate"></label>
+        </div>
+      </details>
+    </section>
+
+    <section>
+      <h2>Reference images <span class="intro">(optional)</span></h2>
+      <label id="drop-zone" for="file-input">
+        <span><strong>Drop images here, or choose files</strong><small>PNG, JPEG or WebP · up to 5 · 10 MB each</small></span>
+      </label>
+      <input id="file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+      <ul id="previews" aria-live="polite"></ul>
+    </section>
+
+    <section>
+      <h2>Visual style</h2>
+      <div class="style-row">
+        <label><span>Choose one, or let each designer choose differently</span>
+          <select id="style" name="style">
+            <option value="">Let the studio choose</option>
+            {% for style in styles %}<option value="{{ style.name }}" data-suits="{{ style.suits }}">{{ style.name|replace('-', ' ')|title }}</option>{% endfor %}
+          </select>
+        </label>
+        <p id="style-note">Three posters, three distinct visual approaches.</p>
+      </div>
+    </section>
+
+    <section id="review">
+      <h2>Your brief</h2>
+      <p id="summary">Your request will appear here as you type.</p>
+      <p id="review-meta">No reference images · Let the studio choose</p>
+      <div class="actions">
+        <button class="primary" id="submit" type="submit">Make three posters</button>
+        <p id="message" role="alert"></p>
+      </div>
+    </section>
+  </form>
+
+  <section id="job" hidden aria-live="polite">
+    <h2>Studio status: <span id="job-state">queued</span></h2>
+    <p id="job-detail">Your request is in. You can stay here or follow its progress.</p>
+    <a id="job-link" href="#">Open this project →</a>
+  </section>
+</main>
+</body>
+</html>

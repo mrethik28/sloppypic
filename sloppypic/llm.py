@@ -83,3 +83,81 @@ def ask(
     if schema and data is None:
         raise ModelError(f"{model}: no structured reply")
     return Reply(result.get("result") or "", data, result.get("total_cost_usd") or 0.0)
+
+
+def ask_omp(
+    prompt: str,
+    model: str,
+    system: str,
+    images: tuple[Path, ...],
+    schema: dict | None,
+    web: bool,
+) -> Reply:
+    """OMP needs a direct prompt; piped stdin can stall in its headless startup."""
+    command = [
+        "omp",
+        "-p",
+        *(f"@{image.resolve()}" for image in images),
+        prompt,
+        "--model",
+        model,
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-extensions",
+        "--no-skills",
+        "--no-context-files",
+        "--system-prompt",
+        system,
+        "--tools",
+        "web_search" if web else "",
+    ]
+    with tempfile.TemporaryDirectory() as empty:
+        if schema:
+            schema_path = Path(empty) / "schema.json"
+            schema_path.write_text(json.dumps(schema))
+            command += ["--output-schema", str(schema_path)]
+        with _slots:
+            done = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                cwd=empty,
+                timeout=900,
+            )
+    events = []
+    for line in done.stdout.splitlines():
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    if done.returncode:
+        raise ModelError(f"{model}: {done.stderr[-500:] or done.stdout[-500:]}")
+    assistants = [
+        event["message"]
+        for event in events
+        if event.get("type") == "message_end"
+        and event.get("message", {}).get("role") == "assistant"
+    ]
+    if not assistants:
+        raise ModelError(f"{model}: no assistant reply")
+    text = "\n".join(
+        part.get("text", "")
+        for message in assistants
+        for part in message.get("content", [])
+        if part.get("type") == "text"
+    ).strip()
+    data = next(
+        (
+            event.get("result", {}).get("details", {}).get("data")
+            for event in reversed(events)
+            if event.get("type") == "tool_execution_end" and event.get("toolName") == "yield"
+        ),
+        None,
+    )
+    if schema and data is None:
+        raise ModelError(f"{model}: no structured reply")
+    cost = sum(message.get("usage", {}).get("cost", {}).get("total", 0.0) for message in assistants)
+    return Reply(text, data, cost)

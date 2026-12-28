@@ -229,7 +229,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
         f"# {brief['title']}\n\n**Style:** {' + '.join(brief['styles'])}\n\n{text}\n"
     )
     system = f"{(PROMPTS / 'builder.md').read_text()}\n# How you must draw it\n{style}\n"
-    count = 0
+    count = len(list(folder.glob("v*.html")))
 
     def draw(prompt: str, *images: Path) -> tuple[Path, poster.Render] | None:
         nonlocal count

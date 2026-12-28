@@ -1,15 +1,17 @@
-"""The only module that talks to a model. Uses the logged-in Claude Code CLI."""
+"""The only module that talks to a model. Claude Code or OMP, selected by environment."""
 
 import base64
 import json
+import os
 import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-OPUS = "claude-opus-5-6"
-SONNET = "claude-sonnet-5-6"
+BACKEND = os.environ.get("SLOPPYPIC_BACKEND", "claude")
+OPUS = "kimi" if BACKEND == "omp" else "claude-opus-5-6"
+SONNET = "kimi" if BACKEND == "omp" else "claude-sonnet-5-6"
 
 _slots = threading.Semaphore(4)
 
@@ -33,6 +35,10 @@ def ask(
     schema: dict | None = None,
     web: bool = False,
 ) -> Reply:
+    if BACKEND == "omp":
+        return ask_omp(prompt, model, system, images, schema, web)
+    if BACKEND != "claude":
+        raise ModelError(f"Unknown SLOPPYPIC_BACKEND: {BACKEND}")
     content = [
         {
             "type": "image",

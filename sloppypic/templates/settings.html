@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>Model access · SloppyPic</title>
+  <link rel="stylesheet" href="/static/auth.css">
+</head>
+<body>
+  <main class="auth-card settings-card">
+    <div class="settings-heading">
+      <div>
+        <p class="eyebrow">SloppyPic</p>
+        <h1>Model access</h1>
+      </div>
+      <span class="account-name">{{ user.display_name }}</span>
+    </div>
+    <p class="intro">Choose how each generated poster job accesses a model. You can change this at any time.</p>
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% if saved %}<p class="success" role="status">Model access settings saved.</p>{% endif %}
+    <form method="post" action="/settings" class="auth-form">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <fieldset>
+        <legend>Model</legend>
+        {% for value, choice in choices.items() %}
+        <label class="choice">
+          <input type="radio" name="model" value="{{ value }}" {% if user.model == value %}checked{% endif %} required>
+          <span>{{ choice.label }}</span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      <fieldset>
+        <legend>Access method</legend>
+        <label class="choice">
+          <input type="radio" name="auth_method" value="subscription" {% if user.auth_method == 'subscription' %}checked{% endif %} required>
+          <span>Subscription login</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="auth_method" value="api_key" {% if user.auth_method == 'api_key' %}checked{% endif %} required>
+          <span>API key</span>
+        </label>
+      </fieldset>
+      <section class="setup-notes" aria-label="Provider setup instructions">
+        <h2>Before generating</h2>
+        <p><strong>Claude:</strong> subscription access requires a logged-in <code>claude</code> CLI.</p>
+        <p><strong>Codex and OpenCode:</strong> subscription access uses the corresponding provider logged in through OMP.</p>
+        <p><strong>API key:</strong> the selected key is supplied only to your generated job's isolated model process. Usage is billed per generated job by your provider.</p>
+      </section>
+      <label for="api_key">{% if user.has_api_key %}Replace saved API key{% else %}API key{% endif %}</label>
+      <input id="api_key" name="api_key" type="password" maxlength="4096" autocomplete="new-password" placeholder="{% if user.has_api_key %}Leave blank to keep the saved key{% else %}Enter a provider API key{% endif %}">
+      {% if user.has_api_key %}<p class="hint">An API key is saved. Its value is never displayed.</p>{% else %}<p class="hint">Keys are encrypted before storage and are never displayed after saving.</p>{% endif %}
+      {% if user.has_api_key %}
+      <label class="choice clear-key">
+        <input type="checkbox" name="clear_api_key" value="1">
+        <span>Clear saved API key</span>
+      </label>
+      {% endif %}
+      <button type="submit">Save model access</button>
+    </form>
+    <div class="settings-footer">
+      <a href="/">Back to SloppyPic</a>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <button type="submit" class="button-link">Log out</button>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

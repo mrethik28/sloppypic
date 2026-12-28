@@ -1,0 +1,380 @@
+"""Web interface and isolated, bounded poster jobs."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import uuid
+from collections import Counter
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, closing
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict
+
+MAX_REQUEST_LENGTH = 10_000
+MAX_STYLE_LENGTH = 500
+MAX_UPLOADS = 12
+MAX_JOBS_PER_USER = 2
+MAX_JOBS_GLOBAL = 4
+POSTER_FILENAMES = {"poster.html", "poster.png", "poster.pdf"}
+PACKAGE_DIR = Path(__file__).parent
+
+
+class ProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request: str
+    style: str = ""
+    upload_ids: list[str] = []
+
+
+class JobLimit(HTTPException):
+    def __init__(self, detail: str) -> None:
+        super().__init__(status.HTTP_429_TOO_MANY_REQUESTS, detail)
+
+
+class JobManager:
+    """Runs at most four subprocesses and limits each user's unfinished jobs."""
+
+    def __init__(self, database: Path) -> None:
+        self.database = database
+        self.runner: Callable[..., Any] = subprocess.run
+        self._executor = ThreadPoolExecutor(max_workers=MAX_JOBS_GLOBAL, thread_name_prefix="poster")
+        self._lock = threading.Lock()
+        self._active = 0
+        self._by_user: Counter[int] = Counter()
+
+    def reserve(self, user_id: int) -> None:
+        with self._lock:
+            if self._by_user[user_id] >= MAX_JOBS_PER_USER:
+                raise JobLimit("You already have two posters in progress. Wait for one to finish.")
+            if self._active >= MAX_JOBS_GLOBAL:
+                raise JobLimit("The poster queue is full. Please try again shortly.")
+            self._by_user[user_id] += 1
+            self._active += 1
+
+    def release(self, user_id: int) -> None:
+        with self._lock:
+            self._active -= 1
+            self._by_user[user_id] -= 1
+            if not self._by_user[user_id]:
+                del self._by_user[user_id]
+
+    def submit_reserved(
+        self, project_id: str, user_id: int, command: list[str], environment: dict[str, str]
+    ) -> None:
+        try:
+            self._executor.submit(self._run, project_id, user_id, command, environment)
+        except Exception:
+            self._set_status(project_id, "failed", "The poster job could not be started.")
+            self.release(user_id)
+            raise
+
+    def _run(
+        self, project_id: str, user_id: int, command: list[str], environment: dict[str, str]
+    ) -> None:
+        try:
+            self._set_status(project_id, "running")
+            result = self.runner(
+                command,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if result.returncode == 0:
+                self._set_status(project_id, "complete")
+            else:
+                self._set_status(
+                    project_id, "failed", "Poster generation failed. Please try again."
+                )
+        except Exception:  # noqa: BLE001 - every runner failure becomes a safe job error
+            self._set_status(project_id, "failed", "Poster generation failed. Please try again.")
+        finally:
+            self.release(user_id)
+
+    def _set_status(self, project_id: str, value: str, error: str = "") -> None:
+        from .auth import connect
+
+        with closing(connect()) as connection:
+            connection.execute(
+                "UPDATE projects SET status = ?, error = ? WHERE id = ?",
+                (value, error, project_id),
+            )
+            connection.commit()
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _user(request: Request) -> Any:
+    from .auth import require_user
+
+    return require_user(request)
+
+
+def _project(connection: Any, project_id: str, user_id: int) -> Any:
+    row = connection.execute(
+        "SELECT * FROM projects WHERE id = ? AND user_id = ?", (project_id, user_id)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
+    return row
+
+
+def _posters(row: Any) -> list[dict[str, Any]]:
+    if row["status"] != "complete":
+        return []
+    run_dir = Path(row["run_dir"])
+    posters = []
+    for result_path in sorted(run_dir.glob("*/result.json")):
+        try:
+            result = json.loads(result_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if "error" in result:
+            continue
+        name = result_path.parent.name
+        files = {
+            kind: f"/api/projects/{row['id']}/files/{name}/poster.{kind}"
+            for kind in ("html", "png", "pdf")
+            if (result_path.parent / f"poster.{kind}").is_file()
+        }
+        if not files:
+            continue
+        posters.append(
+            {
+                "name": name,
+                "title": result.get("title", name),
+                "styles": result.get("styles", []),
+                "files": files,
+                "edit_url": f"/projects/{row['id']}/posters/{name}/edit",
+            }
+        )
+    return posters
+
+
+def _project_json(row: Any) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "request": row["request"],
+        "style": row["style"],
+        "status": row["status"],
+        "error": row["error"],
+        "created_at": row["created_at"],
+        "posters": _posters(row),
+    }
+
+
+def _validate_project(data: ProjectRequest) -> tuple[str, str, list[str]]:
+    request_text = data.request.strip()
+    if not request_text:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Describe the poster you want.")
+    if len(request_text) > MAX_REQUEST_LENGTH:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Keep the request under {MAX_REQUEST_LENGTH:,} characters.",
+        )
+    if len(data.style) > MAX_STYLE_LENGTH:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"Keep the style under {MAX_STYLE_LENGTH} characters."
+        )
+    if len(data.upload_ids) > MAX_UPLOADS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Use at most {MAX_UPLOADS} images.")
+    if len(set(data.upload_ids)) != len(data.upload_ids):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Remove duplicate image uploads.")
+    for upload_id in data.upload_ids:
+        try:
+            uuid.UUID(upload_id)
+        except (ValueError, AttributeError):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid image upload ID.") from None
+    return request_text, data.style.strip(), data.upload_ids
+
+
+def create_app(database: Path | None = None, runs_dir: Path | None = None) -> FastAPI:
+    """Create the application, initializing authentication and all feature routers."""
+    from . import auth, editor, intake
+
+    database = database or Path(os.environ.get("SLOPPYPIC_DATABASE", "sloppypic.db"))
+    runs_dir = runs_dir or Path(os.environ.get("SLOPPYPIC_RUNS_DIR", "runs"))
+    database.parent.mkdir(parents=True, exist_ok=True)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    database = database.resolve()
+    runs_dir = runs_dir.resolve()
+
+    auth.init_auth(database, os.environ.get("SLOPPYPIC_SECRET_KEY") or secrets.token_hex(32))
+    with closing(auth.connect()) as connection:
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                request TEXT NOT NULL,
+                style TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                error TEXT NOT NULL DEFAULT '',
+                run_dir TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS projects_user_created ON projects(user_id, created_at DESC)"
+        )
+        connection.commit()
+
+    jobs = JobManager(database)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        jobs.close()
+
+    app = FastAPI(title="SloppyPic", lifespan=lifespan)
+    app.state.jobs = jobs
+    app.state.runs_dir = runs_dir
+    app.include_router(auth.router)
+    app.include_router(intake.router)
+    app.include_router(editor.router)
+    app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
+    templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
+
+    def page(request: Request, name: str, **context: Any) -> Any:
+        from .auth import csrf_token, get_current_user
+
+        return templates.TemplateResponse(
+            request=request,
+            name=name,
+            context={
+                "user": get_current_user(request),
+                "csrf_token": csrf_token(request),
+                **context,
+            },
+        )
+
+    @app.get("/", response_class=None)
+    def home(request: Request) -> Any:
+        from .auth import connect, get_current_user
+
+        user = get_current_user(request)
+        projects = []
+        if user is not None:
+            with closing(connect()) as connection:
+                projects = connection.execute(
+                    "SELECT * FROM projects WHERE user_id = ? ORDER BY created_at DESC",
+                    (user.id,),
+                ).fetchall()
+        return page(request, "home.html", projects=projects)
+
+    @app.post("/api/projects", status_code=status.HTTP_202_ACCEPTED)
+    def create_project(
+        request: Request,
+        data: ProjectRequest,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, Any]:
+        from .auth import connect, validate_csrf
+        from .intake import consume_uploads
+
+        validate_csrf(request, csrf)
+        request_text, style, upload_ids = _validate_project(data)
+        jobs.reserve(user.id)
+        project_id = str(uuid.uuid4())
+        run_dir = runs_dir / project_id
+        try:
+            run_dir.mkdir(parents=True)
+            images = consume_uploads(upload_ids, user.id, run_dir)
+            request_path = run_dir / "request.txt"
+            request_path.write_text(request_text + "\n")
+            environment = os.environ.copy()
+            environment.update(user.model_environment())
+            created_at = datetime.now(UTC).isoformat()
+            with closing(connect()) as connection:
+                connection.execute(
+                    """INSERT INTO projects
+                    (id, user_id, request, style, status, error, run_dir, created_at)
+                    VALUES (?, ?, ?, ?, 'queued', '', ?, ?)""",
+                    (
+                        project_id,
+                        user.id,
+                        request_text,
+                        style,
+                        str(run_dir),
+                        created_at,
+                    ),
+                )
+                connection.commit()
+                row = _project(connection, project_id, user.id)
+
+            command = [
+                sys.executable,
+                "-m",
+                "sloppypic.cli",
+                "make",
+                "--file",
+                str(request_path),
+                "--out",
+                str(run_dir),
+            ]
+            for image in images:
+                command.extend(("--image", str(image)))
+            if style:
+                command.extend(("--style", style))
+        except Exception:
+            jobs.release(user.id)
+            raise
+        jobs.submit_reserved(project_id, user.id, command, environment)
+        return _project_json(row)
+
+    @app.get("/api/projects/{project_id}")
+    def project_status(project_id: str, user: Annotated[Any, Depends(_user)]) -> dict[str, Any]:
+        from .auth import connect
+
+        with closing(connect()) as connection:
+            row = _project(connection, project_id, user.id)
+        return _project_json(row)
+
+    @app.get("/projects/{project_id}", response_class=None)
+    def project_page(
+        request: Request, project_id: str, user: Annotated[Any, Depends(_user)]
+    ) -> Any:
+        from .auth import connect
+
+        with closing(connect()) as connection:
+            row = _project(connection, project_id, user.id)
+        return page(request, "project.html", project=_project_json(row))
+
+    @app.get("/api/projects/{project_id}/files/{file_path:path}")
+    def project_file(
+        project_id: str, file_path: str, user: Annotated[Any, Depends(_user)]
+    ) -> FileResponse:
+        from .auth import connect
+
+        with closing(connect()) as connection:
+            row = _project(connection, project_id, user.id)
+        parts = Path(file_path).parts
+        if (
+            len(parts) != 2
+            or parts[0] in {"", ".", ".."}
+            or parts[1] not in POSTER_FILENAMES
+            or Path(parts[0]).name != parts[0]
+        ):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
+        run_dir = Path(row["run_dir"]).resolve()
+        path = (run_dir / parts[0] / parts[1]).resolve()
+        if path.parent.parent != run_dir or not path.is_file():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
+        return FileResponse(path)
+
+    return app

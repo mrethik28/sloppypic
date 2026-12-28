@@ -38,6 +38,18 @@ def test_omp_reads_text_structured_data_and_cost(monkeypatch, tmp_path):
     assert reply.cost == 0.025
 
 
+def test_provider_keys_use_environment_not_arguments(monkeypatch):
+    monkeypatch.setenv("SLOPPYPIC_API_KEY", "secret-test-key")
+    for model, variable in (
+        ("openai/gpt-5.2", "OPENAI_API_KEY"),
+        ("opencode-go/kimi-k3.1-pro", "OPENCODE_API_KEY"),
+        ("claude-opus-5-6", "ANTHROPIC_API_KEY"),
+    ):
+        env = llm.process_environment(model)
+        assert env[variable] == "secret-test-key"
+        assert "--api-key" not in env
+
+
 def test_omp_reports_process_failure(monkeypatch):
     monkeypatch.setattr(
         llm.subprocess,

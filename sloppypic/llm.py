@@ -10,8 +10,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 BACKEND = os.environ.get("SLOPPYPIC_BACKEND", "claude")
-OPUS = "kimi" if BACKEND == "omp" else "claude-opus-5-6"
-SONNET = "kimi" if BACKEND == "omp" else "claude-sonnet-5-6"
+MODEL = os.environ.get("SLOPPYPIC_MODEL")
+OPUS = MODEL or ("kimi" if BACKEND == "omp" else "claude-opus-5-6")
+SONNET = MODEL or ("kimi" if BACKEND == "omp" else "claude-sonnet-5-6")
+
+
+def process_environment(model: str) -> dict[str, str]:
+    """Select a provider key without putting it in command arguments or logs."""
+    env = os.environ.copy()
+    key = os.environ.get("SLOPPYPIC_API_KEY")
+    if key:
+        variable = (
+            "OPENAI_API_KEY"
+            if model.startswith(("openai/", "gpt-"))
+            else "OPENCODE_API_KEY"
+            if model.startswith("opencode")
+            else "ANTHROPIC_API_KEY"
+        )
+        env[variable] = key
+    return env
+
 
 _slots = threading.Semaphore(4)
 
@@ -73,6 +91,7 @@ def ask(
             text=True,
             cwd=empty,
             timeout=900,
+            env=process_environment(model),
         )
     events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
@@ -126,6 +145,7 @@ def ask_omp(
                 stdin=subprocess.DEVNULL,
                 cwd=empty,
                 timeout=900,
+                env=process_environment(model),
             )
     events = []
     for line in done.stdout.splitlines():

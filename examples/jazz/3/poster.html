@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jazz Night</title>
+<link href="https://fonts.googleapis.com/css2?family=Bowlby+One&family=Karla:wght@700&display=block" rel="stylesheet">
+<style>
+  html,body{margin:0;padding:0;width:1080px;height:1350px;overflow:hidden;background:#FFD02E}
+  svg{display:block}
+  .bowl{font-family:'Bowlby One',sans-serif}
+  .karla{font-family:'Karla',sans-serif;font-weight:700}
+</style>
+</head>
+<body>
+<svg width="1080" height="1350" viewBox="0 0 1080 1350">
+  <defs>
+    <path id="body" d="M0,-214 L26,-214
+      C48,-188 134,-184 138,-100 C139,-72 136,-52 134,-34
+      C74,-30 70,70 150,74
+      C180,90 192,122 190,150 C188,210 110,228 0,228
+      C-110,228 -188,210 -190,150 C-192,122 -180,90 -150,74
+      C-70,70 -74,-30 -134,-34
+      C-136,-52 -139,-72 -138,-100 C-134,-184 -48,-188 -26,-214 Z"/>
+    <g id="fhole">
+      <path d="M62,-8 C62,-32 92,-32 92,-4 C92,30 80,44 82,72 C84,102 110,102 112,82" fill="none" stroke="#1B1730" stroke-width="11" stroke-linecap="round"/>
+      <circle cx="62" cy="-8" r="9.5" fill="#1B1730"/>
+      <circle cx="112" cy="82" r="9.5" fill="#1B1730"/>
+      <path d="M72,36 L98,36" stroke="#1B1730" stroke-width="6" stroke-linecap="round"/>
+    </g>
+  </defs>
+
+  <rect width="1080" height="1350" fill="#FFD02E"/>
+  <rect y="1030" width="1080" height="320" fill="#1F3FBF"/>
+
+  <!-- street sign -->
+  <rect x="183" y="610" width="18" height="420" fill="#1B1730"/>
+  <circle cx="192" cy="566" r="13" fill="#1B1730"/>
+  <rect x="47" y="575" width="290" height="96" rx="10" fill="#1F3FBF"/>
+  <text class="bowl" x="192" y="637" font-size="38" fill="#FFFFFF" text-anchor="middle" textLength="250" lengthAdjust="spacingAndGlyphs">HOBART RD</text>
+
+  <!-- back leg: pushing off -->
+  <path d="M562,690 C556,760 516,800 478,826 C450,846 418,864 386,872 L426,935 C468,918 520,892 558,862 C602,828 642,790 668,730 Z" fill="#1F3FBF"/>
+  <path d="M392,878 L424,928 L404,948 L360,912 Z" fill="#C8452B"/>
+  <g transform="translate(428,1029) rotate(38)">
+    <path d="M-132,-8 Q-132,0 -122,0 L-8,0 C22,-1 20,-36 -10,-41 C-38,-46 -56,-50 -72,-62 C-94,-77 -136,-70 -136,-40 Z" fill="#1B1730"/>
+    <path d="M-128,-11 L2,-11" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <!-- front leg: heel strike -->
+  <path d="M625,705 C672,752 706,786 732,818 C762,854 794,902 814,956 L876,920 C852,862 828,812 794,768 C764,730 732,704 704,676 Z" fill="#1F3FBF"/>
+  <path d="M825,947 L868,922 L894,964 L856,988 Z" fill="#C8452B"/>
+  <g transform="translate(866,1033) rotate(-18)">
+    <path d="M-4,-10 Q-2,0 10,0 L124,0 C154,-2 150,-36 118,-41 C92,-46 74,-50 58,-62 C36,-78 -6,-70 -6,-40 Z" fill="#1B1730"/>
+    <path d="M2,-11 L132,-11" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <!-- double bass, leaning back -->
+  <g transform="translate(600,540) rotate(-10)">
+    <use href="#body" x="-20" y="4" fill="#8F2D1D"/>
+    <use href="#body" fill="#C8452B"/>
+    <use href="#fhole"/>
+    <use href="#fhole" transform="scale(-1,1)"/>
+
+    <!-- neck and fingerboard -->
+    <path d="M-18,-422 L18,-422 L34,48 Q0,60 -34,48 Z" fill="#1B1730"/>
+
+    <!-- pegbox -->
+    <path d="M-20,-416 L-16,-476 L20,-482 L22,-416 Z" fill="#1B1730"/>
+    <!-- pegs -->
+    <g stroke="#1B1730" stroke-width="10" stroke-linecap="round">
+      <path d="M-14,-462 H-46"/><path d="M-14,-432 H-46"/>
+      <path d="M14,-449 H46"/><path d="M14,-419 H46"/>
+    </g>
+    <g fill="#1B1730">
+      <ellipse cx="-50" cy="-462" rx="11" ry="15"/><ellipse cx="-50" cy="-432" rx="11" ry="15"/>
+      <ellipse cx="50" cy="-449" rx="11" ry="15"/><ellipse cx="50" cy="-419" rx="11" ry="15"/>
+    </g>
+    <!-- scroll -->
+    <circle cx="14" cy="-494" r="39" fill="#1B1730"/>
+    <path d="M-7,-477 C-22,-498 -8,-522 16,-522 C36,-522 45,-503 40,-489 C34,-473 12,-472 6,-487 C2,-500 17,-509 25,-499" fill="none" stroke="#FFD02E" stroke-width="6" stroke-linecap="round"/>
+    <rect x="-20" y="-424" width="40" height="9" rx="3" fill="#FFFFFF"/>
+
+    <!-- tailpiece -->
+    <path d="M-36,126 Q0,116 36,126 L14,200 Q0,208 -14,200 Z" fill="#1B1730"/>
+    <!-- bridge -->
+    <path d="M-54,112 C-46,106 -46,96 -40,86 Q0,70 40,86 C46,96 46,106 54,112 L30,112 Q24,98 0,100 Q-24,98 -30,112 Z" fill="#1B1730"/>
+    <!-- strings -->
+    <g stroke="#FFFFFF" stroke-width="3.5" fill="none">
+      <path d="M-12,-420 L-27,82 L-18,134"/>
+      <path d="M-4,-420 L-9,78 L-6,134"/>
+      <path d="M4,-420 L9,78 L6,134"/>
+      <path d="M12,-420 L27,82 L18,134"/>
+    </g>
+  </g>
+
+  <!-- title and details -->
+  <text class="bowl" x="540" y="1166" font-size="125" fill="#FFD02E" text-anchor="middle" textLength="970" lengthAdjust="spacingAndGlyphs">JAZZ NIGHT</text>
+  <text class="karla" x="540" y="1240" font-size="42" fill="#FFFFFF" text-anchor="middle">Tuesday 19 January 2027</text>
+  <text class="karla" x="540" y="1300" font-size="36" fill="#FFFFFF" text-anchor="middle">Walk this way to Hobart Rd</text>
+</svg>
+</body>
+</html>

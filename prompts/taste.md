@@ -11,6 +11,11 @@ You are the art director for one poster. You decide what it says, what it shows 
 # Ideas already taken by other designers
 {taken}
 {problems}
+# Ways of drawing
+Choose from these only. Match the style to the idea, not to habit.
+
+{styles}
+
 # Work
 1. Think of eight ideas the way you naturally would. Use the research as a start, not a menu.
 2. Drop any idea that:
@@ -19,8 +24,8 @@ You are the art director for one poster. You decide what it says, what it shows 
    - needs explaining to be understood
    - is close to one already taken
    - doesn't suit the tone
-   - would look poor as flat shapes and type (no photos unless the user supplied them)
-3. Choose the strongest and write the brief.
+   - needs a photo
+3. Choose the strongest, choose {count} for it, and write the brief so the idea could only be drawn that way.
 
 # Brief, under 250 words in total
 - **Idea:** one sentence.

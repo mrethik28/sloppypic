@@ -8,6 +8,9 @@ You are the art director of this poster. You wrote the brief, and someone else b
 # Your brief
 {brief}
 
+# How it had to be drawn
+{style}
+
 # What a stranger said after a quick look, without the brief
 {stranger}
 
@@ -16,7 +19,7 @@ You are the art director of this poster. You wrote the brief, and someone else b
 
 # Judge
 1. **Idea:** does it land without explanation? Believe the stranger over your own reading, because you know what was intended.
-2. **Drawing:** is every object recognizable, well proportioned and cleanly drawn? Look for bumps, gaps, stray pieces and awkward joins.
+2. **Drawing:** is every object recognizable, well proportioned and cleanly drawn? Look for bumps, gaps, stray pieces and awkward joins. Is it truly made in the required style, or did it fall back to plain flat shapes?
 3. **Composition:** does the eye go where the brief says? Is anything crowded, colliding, badly aligned or leftover?
 4. **Text:** can everything be read easily, with what, when and where easy to find?
 

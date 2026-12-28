@@ -1,4 +1,4 @@
-"""Request in, three finished posters out."""
+"""Request in, three finished posters out. Then remix any of them."""
 
 import json
 import re
@@ -7,12 +7,14 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from html import escape
 from pathlib import Path
 
 from . import llm, poster
 
 PROMPTS = Path(__file__).parent.parent / "prompts"
 PERSONAS = sorted(path.stem for path in (PROMPTS / "personas").glob("*.md"))
+STYLES = sorted(path.stem for path in (PROMPTS / "styles").glob("*.md"))
 POLISH_ROUNDS = 2
 FIX_ROUNDS = 2
 
@@ -46,7 +48,7 @@ RESEARCH = _object(
     },
 )
 BRIEF = _object(
-    considered=_texts("the eight ideas, one line each"),
+    considered=_texts("the ideas you weighed, one line each"),
     title={"type": "string", "description": "a short name for the idea"},
     idea=TEXT,
     visual=TEXT,
@@ -75,9 +77,27 @@ def fill(name: str, **values: str) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), template)
 
 
-def persona(name: str) -> tuple[dict[str, str], str]:
-    _, head, body = (PROMPTS / "personas" / f"{name}.md").read_text().split("---\n", 2)
+def card(kind: str, name: str) -> tuple[dict[str, str], str]:
+    """A persona or style: what it suits, and its text."""
+    _, head, body = (PROMPTS / kind / f"{name}.md").read_text().split("---\n", 2)
     return dict(line.split(": ", 1) for line in head.strip().splitlines()), body.strip()
+
+
+def style_text(styles: list[str]) -> str:
+    bodies = [card("styles", name)[1] for name in styles]
+    return bodies[0] if len(bodies) == 1 else fill("fusion", first=bodies[0], second=bodies[1])
+
+
+def brief_schema(count: int, allowed: list[str]) -> dict:
+    """The model picks its styles only when the user hasn't."""
+    picked = {
+        "type": "array",
+        "minItems": count,
+        "maxItems": count,
+        "items": {"type": "string", "enum": allowed},
+        "description": "the way of drawing. If there are two, the first leads",
+    }
+    return _object(styles=picked, **BRIEF["properties"])
 
 
 def bullets(items: list[str]) -> str:
@@ -112,6 +132,7 @@ def html_from(reply: str) -> str | None:
 class Run:
     request: str
     out: Path
+    fixes: int = FIX_ROUNDS
     cost: float = 0.0
     started: float = field(default_factory=time.monotonic)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -144,47 +165,70 @@ class Run:
 def research(run: Run) -> dict:
     people = []
     for name in PERSONAS:
-        about, _ = persona(name)
+        about, _ = card("personas", name)
         people.append(f"{name}: suits {about['suits']}. Avoid for {about['avoid']}.")
     prompt = fill("research", request=run.request, persona_list=bullets(people))
     return run.ask(prompt, llm.OPUS, schema=RESEARCH, web=True).data
 
 
-def write_brief(run: Run, name: str, findings: dict, taken: list[dict]) -> dict:
+def write_brief(run: Run, name: str, findings: dict, taken: list[dict], fuse: bool) -> dict:
     ideas = [
         f"{b['title']}: {b['idea']} Shows: {b['visual']} Colors: {', '.join(b['color'])}. "
         f"Type: {b['type']}"
         for b in taken
     ]
     shared = {key: value for key, value in findings.items() if key != "personas"}
+    used = {style for b in taken for style in b["styles"]}
+    free = [style for style in STYLES if style not in used]
+    catalog = []
+    for style in free:
+        about, body = card("styles", style)
+        catalog.append(
+            f"{style}: {body.split(chr(10))[0]} Suits {about['suits']}. Avoid for {about['avoid']}."
+        )
+    count = "one style"
+    if fuse:
+        count = "two styles to fuse (the first leads, the second does one job the first can't)"
+    brief = checked_brief(
+        run,
+        name,
+        "taste",
+        brief_schema(2 if fuse else 1, free),
+        persona=card("personas", name)[1],
+        research=json.dumps(shared, indent=2, ensure_ascii=False),
+        taken=bullets(ideas),
+        styles=bullets(catalog),
+        count=count,
+    )
+    return {"persona": name, **brief}
+
+
+def checked_brief(run: Run, label: str, prompt_name: str, schema: dict, **values: str) -> dict:
+    """Asks for a brief, and once more if its text gets the client's facts wrong."""
     problems = ""
     for _ in range(2):
-        prompt = fill(
-            "taste",
-            persona=persona(name)[1],
-            request=run.request,
-            research=json.dumps(shared, indent=2, ensure_ascii=False),
-            taken=bullets(ideas),
-            problems=problems,
-        )
-        brief = run.ask(prompt, llm.OPUS, schema=BRIEF).data
+        prompt = fill(prompt_name, request=run.request, problems=problems, **values)
+        brief = run.ask(prompt, llm.OPUS, schema=schema).data
         facts = fill("facts", request=run.request, text=bullets(brief["text"]))
         found = run.ask(facts, llm.SONNET, schema=PROBLEMS).data["problems"]
         if not found:
             break
-        run.log(f"{name}: brief has fact problems: {'; '.join(found)}")
+        run.log(f"{label}: brief has fact problems: {'; '.join(found)}")
         problems = (
             f"\n# Your last brief had problems with the facts\n{bullets(found)}\n"
             f"Fix them and keep the idea if you can:\n{brief_text(brief)}\n"
         )
-    return {"persona": name, "fact_problems": found, **brief}
+    return {"fact_problems": found, **brief}
 
 
 def build(run: Run, brief: dict, folder: Path) -> dict:
-    name, text = brief["persona"], brief_text(brief)
-    _, character = persona(name)
-    (folder / "brief.md").write_text(f"# {brief['title']}\n\n{text}\n")
-    system = (PROMPTS / "builder.md").read_text()
+    name, text = folder.name, brief_text(brief)
+    _, character = card("personas", brief["persona"])
+    style = style_text(brief["styles"])
+    (folder / "brief.md").write_text(
+        f"# {brief['title']}\n\n**Style:** {' + '.join(brief['styles'])}\n\n{text}\n"
+    )
+    system = f"{(PROMPTS / 'builder.md').read_text()}\n# How you must draw it\n{style}\n"
     count = 0
 
     def draw(prompt: str, *images: Path) -> tuple[Path, poster.Render] | None:
@@ -211,7 +255,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
         path, shot = better
 
     previous, reviews = None, []
-    for round_ in range(FIX_ROUNDS + 1):
+    for round_ in range(run.fixes + 1):
         stranger = run.ask(fill("stranger"), llm.SONNET, images=(shot.png,)).text
         images = "The only image is the poster."
         if previous:
@@ -221,6 +265,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
             persona=character,
             request=run.request,
             brief=text,
+            style=style,
             stranger=stranger,
             images=images,
         )
@@ -235,7 +280,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
                 path, shot = previous
                 run.log(f"{name}: kept {path.stem}, the change made it worse")
                 break
-        if round_ == FIX_ROUNDS or (verdict["approve"] and not shot.issues):
+        if round_ == run.fixes or (verdict["approve"] and not shot.issues):
             break
         fixes = bullets(shot.issues + verdict["fixes"])
         changed = draw(fill("fix", brief=text, fixes=fixes, html=path.read_text()), shot.png)
@@ -246,8 +291,8 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
     for suffix in (".html", ".png", ".pdf"):
         (folder / f"poster{suffix}").write_bytes(path.with_suffix(suffix).read_bytes())
     return {
-        "persona": name,
         "title": brief["title"],
+        "styles": brief["styles"],
         "final": path.stem,
         "versions": count,
         "issues": shot.issues,
@@ -255,9 +300,10 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
     }
 
 
-def make(request: str, out: Path) -> list[dict]:
+def make(request: str, out: Path, fuse: bool = False, fixes: int = FIX_ROUNDS) -> list[dict]:
     out.mkdir(parents=True, exist_ok=True)
-    run = Run(request.strip(), out)
+    run = Run(request.strip(), out, fixes)
+    (out / "request.txt").write_text(run.request + "\n")
     run.log("researching")
     findings = run.saved("research.json", lambda: research(run))
 
@@ -267,9 +313,9 @@ def make(request: str, out: Path) -> list[dict]:
         if any(b["persona"] == name for b in briefs):
             continue
         brief = run.saved(
-            f"{name}/brief.json", lambda n=name: write_brief(run, n, findings, briefs)
+            f"{name}/brief.json", lambda n=name: write_brief(run, n, findings, briefs, fuse)
         )
-        run.log(f"{name}: {brief['title']}. {brief['idea']}")
+        run.log(f"{name} ({' + '.join(brief['styles'])}): {brief['title']}. {brief['idea']}")
         briefs.append(brief)
 
     def finish(brief: dict) -> dict:
@@ -278,29 +324,77 @@ def make(request: str, out: Path) -> list[dict]:
             return run.saved(f"{name}/result.json", lambda: build(run, brief, out / name))
         except Exception as error:  # noqa: BLE001 - one failed poster must not lose the other two
             run.log(f"{name}: failed: {error}")
-            return {"persona": name, "title": brief["title"], "error": str(error)}
+            return {"title": brief["title"], "error": str(error)}
 
     with ThreadPoolExecutor(len(briefs)) as pool:
         results = list(pool.map(finish, briefs))
-    write_page(run, results)
+    write_page(run)
     run.log(f"done, ${run.cost:.2f} at API prices: {out / 'index.html'}")
     return results
 
 
-def write_page(run: Run, results: list[dict]) -> None:
-    from html import escape
+def remix(
+    source: Path, styles: list[str], other: Path | None = None, fixes: int = FIX_ROUNDS
+) -> dict:
+    """Makes a new poster next to an existing one: restyled, fused, or crossed with another."""
+    parents = [source.resolve()] + ([other.resolve()] if other else [])
+    folder = parents[0].parent
+    if any(parent.parent != folder for parent in parents):
+        raise ValueError("Both posters must come from the same request.")
+    run = Run((folder / "request.txt").read_text().strip(), folder, fixes)
+    briefs = [json.loads((parent / "brief.json").read_text()) for parent in parents]
 
-    cards = "".join(
-        f"<figure><img src='{r['persona']}/poster.png' alt=''><figcaption>{escape(r['title'])}"
-        f"<br><a href='{r['persona']}/poster.html'>HTML</a> "
-        f"<a href='{r['persona']}/poster.pdf'>PDF</a> <a href='{r['persona']}/poster.png'>PNG</a>"
-        "</figcaption></figure>"
-        for r in results
-        if "error" not in r
-    )
+    task = "Keep the idea of this poster and make it again in a new way of drawing."
+    if other:
+        task = (
+            "Cross these two posters. Find the one new idea that neither could have had alone, "
+            "with something essential from each. Don't place their pictures side by side."
+        )
+    if styles:
+        style, schema = style_text(styles), brief_schema(len(styles), styles)
+    else:
+        both = list(dict.fromkeys(style for brief in briefs for style in brief["styles"]))[:2]
+        styles, style, schema = both, style_text(both), brief_schema(len(both), both)
+    name = "-x-".join(parent.name for parent in parents) + "--" + "+".join(styles)
+
+    def direct() -> dict:
+        brief = checked_brief(
+            run,
+            name,
+            "remix",
+            schema,
+            persona=card("personas", briefs[0]["persona"])[1],
+            sources="\n\n".join(f"## {b['title']}\n{brief_text(b)}" for b in briefs),
+            task=task,
+            style=style,
+        )
+        # The order matters in a fusion, and the user chose it.
+        return {"persona": briefs[0]["persona"], **brief, "styles": styles}
+
+    brief = run.saved(f"{name}/brief.json", direct)
+    run.log(f"{name}: {brief['title']}. {brief['idea']}")
+    result = run.saved(f"{name}/result.json", lambda: build(run, brief, folder / name))
+    write_page(run)
+    run.log(f"{name}: done, ${run.cost:.2f} at API prices")
+    return result
+
+
+def write_page(run: Run) -> None:
+    """Shows every finished poster for this request, remixes included."""
+    cards = ""
+    for path in sorted(run.out.glob("*/result.json"), key=lambda p: p.stat().st_mtime):
+        result, name = json.loads(path.read_text()), escape(path.parent.name)
+        links = " ".join(
+            f"<a href='{name}/poster.{kind}'>{kind.upper()}</a>" for kind in ("html", "pdf", "png")
+        )
+        cards += (
+            f"<figure><img src='{name}/poster.png' alt=''><figcaption>{escape(result['title'])}"
+            f"<br>{' + '.join(result['styles'])}<br>{links}</figcaption></figure>"
+        )
     (run.out / "index.html").write_text(
         "<!doctype html><meta charset=utf-8><title>sloppypic</title><style>"
         "body{margin:32px;background:#777;color:#fff;font:16px/1.5 sans-serif}a{color:#fff}"
-        "main{display:flex;gap:24px}figure{margin:0;flex:1}img{width:100%;display:block}"
+        "main{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}figure{margin:0}"
+        "img{width:100%;display:block}"
         f"</style><p>{escape(run.request)}</p><main>{cards}</main>\n"
     )

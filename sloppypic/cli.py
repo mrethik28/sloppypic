@@ -3,17 +3,44 @@ import sys
 import time
 from pathlib import Path
 
-from .pipeline import make
+from .pipeline import FIX_ROUNDS, STYLES, make, remix
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="sloppypic", description="Make three posters.")
-    parser.add_argument("request", nargs="?", help="what you want, in your own words")
-    parser.add_argument("--file", type=Path, help="read the request from a file")
-    parser.add_argument("--out", type=Path, help="folder for the result (default: runs/<time>)")
+    parser = argparse.ArgumentParser(prog="sloppypic")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    new = commands.add_parser("make", help="turn a request into three posters")
+    new.add_argument("request", nargs="?", help="what you want, in your own words")
+    new.add_argument("--file", type=Path, help="read the request from a file")
+    new.add_argument("--out", type=Path, help="folder for the result (default: runs/<time>)")
+    new.add_argument("--fuse", action="store_true", help="fuse two styles in each poster")
+
+    again = commands.add_parser("remix", help="make a new version of a finished poster")
+    again.add_argument("poster", type=Path, help="its folder, such as runs/jazz/reducer")
+    again.add_argument(
+        "--style", nargs="+", default=[], choices=STYLES, help="one style, or two to fuse"
+    )
+    again.add_argument("--with", dest="other", type=Path, help="cross it with this poster's idea")
+
+    for command in (new, again):
+        command.add_argument(
+            "--fixes", type=int, default=FIX_ROUNDS, help="most rounds of review fixes"
+        )
     args = parser.parse_args()
-    if bool(args.request) == bool(args.file):
-        parser.error("give either a request or --file")
-    request = args.request or args.file.read_text()
-    results = make(request, args.out or Path("runs") / time.strftime("%Y%m%d-%H%M%S"))
-    sys.exit(any("error" in result for result in results))
+
+    if args.command == "make":
+        if bool(args.request) == bool(args.file):
+            new.error("give either a request or --file")
+        out = args.out or Path("runs") / time.strftime("%Y%m%d-%H%M%S")
+        results = make(args.request or args.file.read_text(), out, args.fuse, args.fixes)
+        sys.exit(any("error" in result for result in results))
+
+    if not args.style and not args.other:
+        again.error("give --style, --with, or both")
+    if len(set(args.style)) != len(args.style) or len(args.style) > 2:
+        again.error("--style takes one style, or two different ones")
+    for folder in filter(None, (args.poster, args.other)):
+        if not (folder / "brief.json").exists():
+            again.error(f"no poster in {folder}")
+    remix(args.poster, args.style, args.other, args.fixes)

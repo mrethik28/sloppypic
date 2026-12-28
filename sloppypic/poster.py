@@ -198,6 +198,11 @@ def render(html_path: Path, wanted: Iterable[str]) -> Render:
     with pymupdf.open(pdf) as document:
         if len(document) != 1:
             issues.append("Content is taller or wider than the canvas, so the PDF has extra pages")
+        if any(page.get_images() for page in document):
+            issues.append(
+                "Part of the drawing is flattened into an image in the PDF, so it can't be edited. "
+                "Remove filters, blurs, masks or blend modes"
+            )
         if any(font[2] == "Type3" for page in document for font in page.get_fonts()):
             issues.append(
                 "A font turns into shapes in the PDF. Request only fixed weights (wght), with no "

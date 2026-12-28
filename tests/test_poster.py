@@ -75,3 +75,24 @@ def test_html_is_taken_from_the_reply():
     assert html_from("DONE") is None
     assert html_from("```html\n<!doctype html><html></html>\n```").startswith("<!doctype")
     assert html_from("```html\n<!doctype html><html>cut off") is None
+
+
+def test_flattened_drawing_is_caught(tmp_path):
+    svg = (
+        "<svg style='position:absolute;top:300px' width='300' height='300'>"
+        "<filter id='b'><feGaussianBlur stdDeviation='9'/></filter>"
+        "<circle cx='150' cy='150' r='90' fill='#c00' filter='url(#b)'/></svg>"
+    )
+    assert any("flattened" in issue for issue in issues(tmp_path, more=svg))
+
+
+def test_gradients_and_patterns_stay_editable(tmp_path):
+    svg = (
+        "<svg style='position:absolute;top:300px' width='600' height='300'><defs>"
+        "<radialGradient id='g'><stop stop-color='#fc0'/><stop offset='1' stop-color='#c00'/>"
+        "</radialGradient><pattern id='p' width='20' height='20' patternUnits='userSpaceOnUse'>"
+        "<circle cx='10' cy='10' r='6'/></pattern></defs>"
+        "<circle cx='150' cy='150' r='90' fill='url(#g)'/>"
+        "<rect x='300' width='200' height='200' fill='url(#p)'/></svg>"
+    )
+    assert issues(tmp_path, more=svg) == []

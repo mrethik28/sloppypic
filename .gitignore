@@ -1,7 +1,10 @@
-# Secrets
+# Secrets and local application data
 .env
 .env.*
 !.env.example
+/secret.key
+/sloppypic.db
+/uploads/
 
 # Python
 __pycache__/

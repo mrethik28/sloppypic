@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>Edit {{ poster }} · SloppyPic</title>
+  <link rel="stylesheet" href="/static/editor.css">
+  <script src="/static/editor.js" defer></script>
+</head>
+<body class="editor-page" data-editor data-api="{{ api_url }}">
+  <header class="topbar">
+    <div class="identity">
+      <a class="back" href="/projects/{{ project_id }}" aria-label="Back to project">←</a>
+      <div>
+        <span class="eyebrow">SloppyPic</span>
+        <h1>{{ poster }}</h1>
+      </div>
+    </div>
+    <div class="document-actions">
+      <span id="save-status" class="save-status" role="status">Loading poster…</span>
+      <a id="png-link" class="export-link" href="{{ png_url }}" target="_blank" rel="noopener">PNG <span aria-hidden="true">↗</span></a>
+      <a id="pdf-link" class="export-link" href="{{ pdf_url }}" target="_blank" rel="noopener">PDF <span aria-hidden="true">↗</span></a>
+      <button id="save" class="primary" type="button" disabled>Save</button>
+    </div>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Poster editing tools">
+    <div class="tool-group history-tools">
+      <button id="undo" class="tool-button" type="button" title="Undo (⌘Z)" disabled><span aria-hidden="true">↶</span> Undo</button>
+      <button id="redo" class="tool-button" type="button" title="Redo (⇧⌘Z)" disabled><span aria-hidden="true">↷</span> Redo</button>
+    </div>
+    <span class="tool-divider" aria-hidden="true"></span>
+    <div class="tool-group color-tools">
+      <label class="color-control" title="Text color, or line color for stroked SVG elements">
+        <input id="foreground" type="color" value="#111111" aria-label="Foreground color">
+        <span>Foreground</span>
+      </label>
+      <label class="color-control" title="Selected element fill, or canvas color when nothing is selected">
+        <input id="background" type="color" value="#ffffff" aria-label="Background or fill color">
+        <span>Background</span>
+      </label>
+    </div>
+    <span class="tool-divider" aria-hidden="true"></span>
+    <p class="tool-hint"><strong>Double-click</strong> text to edit · drag to move · drag the corner to resize</p>
+  </div>
+
+  <main id="workspace" class="workspace">
+    <div id="poster-fit" class="poster-fit">
+      <div id="poster-scale" class="poster-scale">
+        <iframe
+          id="poster-frame"
+          class="poster-frame"
+          title="Editable poster canvas"
+          sandbox="allow-same-origin"
+          referrerpolicy="no-referrer"
+        ></iframe>
+        <div id="selection" class="selection" hidden aria-hidden="true">
+          <span id="resize-handle" class="resize-handle" title="Resize selected element"></span>
+        </div>
+        <textarea id="text-editor" class="text-editor" aria-label="Edit poster text" spellcheck="false" hidden></textarea>
+      </div>
+    </div>
+  </main>
+
+  <div id="save-error" class="notice error" role="alert" hidden></div>
+  <aside id="issues" class="notice issues" aria-label="Automatic poster checks" hidden></aside>
+  <footer class="footer-hint">Arrow keys nudge · Shift + arrow moves 10 px · ⌘/Ctrl + S saves · Esc cancels text editing</footer>
+</body>
+</html>

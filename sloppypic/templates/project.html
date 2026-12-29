@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}{{ project.request[:60] }} · SloppyPic{% endblock %}
+{% block content %}
+<section id="project" data-status-url="/api/projects/{{ project.id }}">
+  <div class="heading-row">
+    <div>
+      <a class="back-link" href="/">← All projects</a>
+      <p class="eyebrow">Poster request</p>
+      <h1>{{ project.request }}</h1>
+      {% if project.style %}<p class="style-note">Style: {{ project.style }}</p>{% endif %}
+    </div>
+    <span id="status" class="status status-{{ project.status }}">{{ project.status }}</span>
+  </div>
+  <p id="progress" class="progress" role="status">Preparing your posters. You can leave this page and come back any time.</p>
+  <p id="error" class="error" role="alert" hidden></p>
+  <section id="gallery" class="gallery" aria-label="Finished posters"></section>
+  <template id="poster-template">
+    <article class="poster-card">
+      <a class="poster-preview"><img alt=""></a>
+      <div class="poster-details">
+        <h2></h2>
+        <p class="poster-styles"></p>
+        <div class="poster-links"></div>
+        <a class="button secondary edit-link">Edit poster</a>
+      </div>
+    </article>
+  </template>
+</section>
+<script>
+(() => {
+  const root = document.getElementById('project');
+  const statusLabel = document.getElementById('status');
+  const progress = document.getElementById('progress');
+  const error = document.getElementById('error');
+  const gallery = document.getElementById('gallery');
+  const template = document.getElementById('poster-template');
+  let timer;
+
+  function render(project) {
+    statusLabel.textContent = project.status;
+    statusLabel.className = `status status-${project.status}`;
+    progress.hidden = project.status === 'complete' || project.status === 'failed';
+    error.hidden = !project.error;
+    error.textContent = project.error;
+    if (project.status !== 'complete') {
+      timer = window.setTimeout(load, 2000);
+      return;
+    }
+    progress.textContent = '';
+    gallery.replaceChildren();
+    for (const poster of project.posters) {
+      const card = template.content.cloneNode(true);
+      const image = card.querySelector('img');
+      image.src = poster.files.png || poster.files.pdf || poster.files.html;
+      image.alt = poster.title;
+      card.querySelector('.poster-preview').href = poster.files.html || poster.files.png;
+      card.querySelector('h2').textContent = poster.title;
+      card.querySelector('.poster-styles').textContent = poster.styles.join(' + ');
+      const links = card.querySelector('.poster-links');
+      for (const kind of ['html', 'png', 'pdf']) {
+        if (!poster.files[kind]) continue;
+        const link = document.createElement('a');
+        link.href = poster.files[kind];
+        link.textContent = kind.toUpperCase();
+        links.append(link);
+      }
+      card.querySelector('.edit-link').href = poster.edit_url;
+      gallery.append(card);
+    }
+    if (!project.posters.length) {
+      progress.hidden = false;
+      progress.textContent = 'The job finished, but no complete posters were produced.';
+    }
+  }
+
+  async function load() {
+    window.clearTimeout(timer);
+    try {
+      const response = await fetch(root.dataset.statusUrl, {headers: {'Accept': 'application/json'}});
+      if (!response.ok) throw new Error('status');
+      render(await response.json());
+    } catch (_) {
+      progress.hidden = false;
+      progress.textContent = 'Reconnecting to check your poster status…';
+      timer = window.setTimeout(load, 4000);
+    }
+  }
+  load();
+})();
+</script>
+{% endblock %}

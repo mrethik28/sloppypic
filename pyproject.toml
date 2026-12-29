@@ -3,13 +3,23 @@ name = "sloppypic"
 version = "0.1.0"
 description = "Turns a casual request into posters that don't look AI-made."
 requires-python = ">=3.12"
-dependencies = ["numpy", "pillow", "playwright", "pymupdf"]
+dependencies = [
+    "fastapi",
+    "itsdangerous",
+    "jinja2",
+    "numpy",
+    "pillow",
+    "playwright",
+    "pymupdf",
+    "python-multipart",
+    "uvicorn",
+]
 
 [project.scripts]
 sloppypic = "sloppypic.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = ["httpx", "pytest", "ruff"]
 
 [build-system]
 requires = ["hatchling"]

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+{% if user %}
+  <section class="heading-row">
+    <div>
+      <p class="eyebrow">Your studio</p>
+      <h1>Posters with a point of view.</h1>
+    </div>
+    <a class="button" href="/intake">Make a poster</a>
+  </section>
+  {% if projects %}
+    <section class="project-list" aria-label="Your projects">
+      {% for project in projects %}
+        <a class="project-row" href="/projects/{{ project['id'] }}">
+          <div>
+            <span class="status status-{{ project['status'] }}">{{ project['status'] }}</span>
+            <h2>{{ project['request'] }}</h2>
+            <time>{{ project['created_at'][:10] }}</time>
+          </div>
+          <span aria-hidden="true">→</span>
+        </a>
+      {% endfor %}
+    </section>
+  {% else %}
+    <section class="empty-state">
+      <p class="eyebrow">A fresh canvas</p>
+      <h2>Nothing generated yet.</h2>
+      <p>Bring a rough idea. SloppyPic will turn it into three distinct, finished posters.</p>
+      <a class="button" href="/intake">Start your first poster</a>
+    </section>
+  {% endif %}
+{% else %}
+  <section class="hero">
+    <p class="eyebrow">Deliberately not generated-looking</p>
+    <h1>Your rough idea.<br>Posters with taste.</h1>
+    <p>Describe what you need and get three original, print-ready directions—not the same AI gloss.</p>
+    <div class="actions">
+      <a class="button" href="/register">Make something good</a>
+      <a href="/login">Already have an account? Log in</a>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}

@@ -111,8 +111,9 @@ def intake_page(request: Request) -> HTMLResponse:
     require_user(request)
     styles = [{"name": name, "suits": card("styles", name)[0]["suits"]} for name in STYLES]
     return templates.TemplateResponse(
-        "intake.html",
-        {"request": request, "styles": styles, "csrf_token": csrf_token(request)},
+        request=request,
+        name="intake.html",
+        context={"styles": styles, "csrf_token": csrf_token(request)},
     )
 
 

@@ -18,3 +18,16 @@ Needs the [Claude Code](https://claude.com/claude-code) CLI, logged in. Results 
 4. **Review:** code checks text, contrast, edges and export. A stranger says what they see, then the persona asks for fixes. If a fix makes the poster worse, the earlier version is kept.
 
 The prompts are in `prompts/`. `examples/jazz/` is the first hand-run test.
+## Web application
+
+```bash
+SLOPPYPIC_ENV=development uv run uvicorn sloppypic.web:create_app --factory --reload
+```
+
+Open http://127.0.0.1:8000 and create an account. The app includes multimodal intake, background poster jobs, a result gallery and a direct-manipulation editor. Projects and account data are stored in `sloppypic.db`. The application secret is stored beside it in `secret.key`; back up both files together.
+
+For a deployed server, omit `SLOPPYPIC_ENV=development`, use HTTPS, and set `SLOPPYPIC_SECRET_KEY` to a long random value. Secure cookies are enabled outside development and test environments.
+
+Each user can choose Claude, Codex or OpenCode in **Settings**. Claude subscription jobs use the logged-in `claude` CLI. Codex and OpenCode subscription jobs use providers logged in through OMP. A user can instead save an API key; it is encrypted in SQLite and passed only to that user's job subprocess. Set `SLOPPYPIC_MODEL` in a custom launch environment to override the default OMP model.
+
+External asset search and an asset library are not part of this version.

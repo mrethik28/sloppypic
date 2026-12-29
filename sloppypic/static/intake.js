@@ -125,7 +125,8 @@
         message.textContent = "You can attach at most five images.";
         break;
       }
-      if (!TYPES.has(file.type) || file.size > MAX_BYTES || file.size === 0) {
+      // Some browsers do not supply a MIME type. The server checks the bytes.
+      if ((file.type && !TYPES.has(file.type)) || file.size > MAX_BYTES || file.size === 0) {
         message.textContent = `${file.name}: use a non-empty PNG, JPEG, or WebP no larger than 10 MB.`;
         continue;
       }

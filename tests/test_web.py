@@ -86,7 +86,9 @@ def client_factory(monkeypatch, tmp_path):
     auth.get_current_user = get_current_user
     auth.require_user = require_user
     auth.csrf_token = lambda request: "test-token"
-    auth.validate_csrf = lambda request, token: None if token == "test-token" else (_ for _ in ()).throw(HTTPException(403))
+    auth.validate_csrf = lambda request, token: (
+        None if token == "test-token" else (_ for _ in ()).throw(HTTPException(403))
+    )
 
     intake = types.ModuleType("sloppypic.intake")
     intake.router = APIRouter()
@@ -105,6 +107,12 @@ def client_factory(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "sloppypic.auth", auth)
     monkeypatch.setitem(sys.modules, "sloppypic.intake", intake)
     monkeypatch.setitem(sys.modules, "sloppypic.editor", editor)
+    # Other test modules may have imported the real features already. Python caches
+    # them as package attributes too, so both caches must use the test doubles.
+    package = sys.modules["sloppypic"]
+    monkeypatch.setattr(package, "auth", auth, raising=False)
+    monkeypatch.setattr(package, "intake", intake, raising=False)
+    monkeypatch.setattr(package, "editor", editor, raising=False)
 
     clients = []
 
@@ -118,6 +126,18 @@ def client_factory(monkeypatch, tmp_path):
     yield factory
     for client in clients:
         client.close()
+
+
+def test_application_secret_survives_restarts(client_factory, tmp_path, monkeypatch):
+    monkeypatch.delenv("SLOPPYPIC_SECRET_KEY", raising=False)
+    first = client_factory(lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    first.close()
+    second = client_factory(lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    secret = tmp_path / "secret.key"
+    assert secret.exists()
+    assert secret.stat().st_mode & 0o777 == 0o600
+    assert len(secret.read_text()) == 64
+    assert second.get("/").status_code == 200
 
 
 def test_lifecycle_command_environment_and_gallery(client_factory):
@@ -154,19 +174,27 @@ def test_lifecycle_command_environment_and_gallery(client_factory):
     poster.mkdir()
     for kind in ("html", "png", "pdf"):
         (poster / f"poster.{kind}").write_bytes(f"poster {kind}".encode())
-    (poster / "result.json").write_text(json.dumps({"title": "Jazz, differently", "styles": ["swiss"]}))
+    (poster / "result.json").write_text(
+        json.dumps({"title": "Jazz, differently", "styles": ["swiss"]})
+    )
     (run_dir / "request.txt").write_text("private source")
     result = wait_for(client, project_id, "complete")
     assert result["posters"][0]["title"] == "Jazz, differently"
     files = result["posters"][0]["files"]
     assert client.get(files["png"], headers={"X-User-Id": "1"}).content == b"poster png"
     assert client.get(files["html"], headers={"X-User-Id": "1"}).status_code == 200
-    assert client.get(
-        f"/api/projects/{project_id}/files/request.txt", headers={"X-User-Id": "1"}
-    ).status_code == 404
-    assert client.get(
-        f"/api/projects/{project_id}/files/minimalist/result.json", headers={"X-User-Id": "1"}
-    ).status_code == 404
+    assert (
+        client.get(
+            f"/api/projects/{project_id}/files/request.txt", headers={"X-User-Id": "1"}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(
+            f"/api/projects/{project_id}/files/minimalist/result.json", headers={"X-User-Id": "1"}
+        ).status_code
+        == 404
+    )
 
 
 def test_failed_job_has_safe_error(client_factory):

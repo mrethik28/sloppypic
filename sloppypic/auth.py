@@ -167,9 +167,7 @@ def _derive_api_key_keys() -> tuple[bytes, bytes]:
 def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
     blocks = []
     for counter in range((length + 31) // 32):
-        blocks.append(
-            hmac.new(key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest()
-        )
+        blocks.append(hmac.new(key, nonce + counter.to_bytes(8, "big"), hashlib.sha256).digest())
     return b"".join(blocks)[:length]
 
 
@@ -180,9 +178,7 @@ def _encrypt_api_key(api_key: str) -> str:
     nonce = secrets.token_bytes(16)
     stream = _keystream(encryption_key, nonce, len(plaintext))
     ciphertext = bytes(left ^ right for left, right in zip(plaintext, stream, strict=True))
-    tag = hmac.new(
-        authentication_key, _API_KEY_INFO + nonce + ciphertext, hashlib.sha256
-    ).digest()
+    tag = hmac.new(authentication_key, _API_KEY_INFO + nonce + ciphertext, hashlib.sha256).digest()
     return base64.urlsafe_b64encode(nonce + ciphertext + tag).decode("ascii")
 
 
@@ -392,13 +388,17 @@ def update_settings(
     user = require_user(request)
     validate_csrf(request, csrf)
     if model not in MODEL_CHOICES or auth_method not in {"subscription", "api_key"}:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model settings")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model settings"
+        )
     encrypted_api_key = user._encrypted_api_key
     if clear_api_key:
         encrypted_api_key = ""
     if api_key:
         if len(api_key) > 4096:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="API key is too long")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="API key is too long"
+            )
         encrypted_api_key = _encrypt_api_key(api_key)
     if auth_method == "api_key" and not encrypted_api_key:
         return _render(

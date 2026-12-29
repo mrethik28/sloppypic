@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 MAX_REQUEST_LENGTH = 10_000
 MAX_STYLE_LENGTH = 500
-MAX_UPLOADS = 12
+MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
 MAX_JOBS_GLOBAL = 4
 POSTER_FILENAMES = {"poster.html", "poster.png", "poster.pdf"}
@@ -51,7 +51,9 @@ class JobManager:
     def __init__(self, database: Path) -> None:
         self.database = database
         self.runner: Callable[..., Any] = subprocess.run
-        self._executor = ThreadPoolExecutor(max_workers=MAX_JOBS_GLOBAL, thread_name_prefix="poster")
+        self._executor = ThreadPoolExecutor(
+            max_workers=MAX_JOBS_GLOBAL, thread_name_prefix="poster"
+        )
         self._lock = threading.Lock()
         self._active = 0
         self._by_user: Counter[int] = Counter()
@@ -215,7 +217,16 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
     database = database.resolve()
     runs_dir = runs_dir.resolve()
 
-    auth.init_auth(database, os.environ.get("SLOPPYPIC_SECRET_KEY") or secrets.token_hex(32))
+    secret = os.environ.get("SLOPPYPIC_SECRET_KEY")
+    if not secret:
+        secret_path = database.parent / "secret.key"
+        if secret_path.exists():
+            secret = secret_path.read_text().strip()
+        else:
+            secret = secrets.token_hex(32)
+            secret_path.write_text(secret)
+            secret_path.chmod(0o600)
+    auth.init_auth(database, secret)
     with closing(auth.connect()) as connection:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS projects (

@@ -92,9 +92,7 @@ def test_csrf_is_required_and_bound_to_the_user(client):
         "/login", data={"email": EMAIL, "password": PASSWORD}, follow_redirects=False
     )
     assert response.status_code == 403
-    response = client.post(
-        "/login", data={"email": EMAIL, "password": PASSWORD, "csrf": "invalid"}
-    )
+    response = client.post("/login", data={"email": EMAIL, "password": PASSWORD, "csrf": "invalid"})
     assert response.status_code == 403
 
     anonymous_token = csrf_from(client.get("/register"))

@@ -10,7 +10,10 @@ import secrets
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlencode
 
+import httpx
+import jwt
 from fastapi import APIRouter, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -22,6 +25,11 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 _COOKIE_NAME = "sloppypic_session"
 _SESSION_MAX_AGE = 60 * 60 * 24 * 30
 _CSRF_MAX_AGE = 60 * 60 * 24
+_GOOGLE_COOKIE = "sloppypic_google_oauth"
+_GOOGLE_MAX_AGE = 600
+_GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
+_GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+_GOOGLE_JWKS = "https://www.googleapis.com/oauth2/v3/certs"
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
 _SCRYPT_P = 1
@@ -73,6 +81,8 @@ class User:
             if not self._encrypted_api_key:
                 raise ValueError("No API key is saved for this account")
             environment["SLOPPYPIC_API_KEY"] = _decrypt_api_key(self._encrypted_api_key)
+        elif byok_only():
+            raise ValueError("This deployment requires your own API key")
         return environment
 
 
@@ -103,10 +113,59 @@ def init_auth(database: Path, secret_key: str) -> None:
                 auth_method TEXT NOT NULL DEFAULT 'subscription'
                     CHECK (auth_method IN ('subscription', 'api_key')),
                 encrypted_api_key TEXT NOT NULL DEFAULT '',
+                google_sub TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(users)")}
+        if "google_sub" not in columns:
+            connection.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub "
+            "ON users(google_sub) WHERE google_sub IS NOT NULL"
+        )
+
+
+def google_enabled() -> bool:
+    return bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"))
+
+
+def byok_only() -> bool:
+    return os.getenv("SLOPPYPIC_BYOK_ONLY", "").lower() in {"1", "true", "yes"}
+
+
+def _google_redirect_uri(request: Request) -> str:
+    return str(request.url_for("google_callback"))
+
+
+def _exchange_google_code(code: str, verifier: str, redirect_uri: str, nonce: str) -> dict:
+    """Exchange and verify Google credentials. Network access is isolated for tests."""
+    response = httpx.post(
+        _GOOGLE_TOKEN,
+        data={
+            "code": code,
+            "client_id": os.environ["GOOGLE_CLIENT_ID"],
+            "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+            "code_verifier": verifier,
+        },
+        timeout=15,
+    )
+    response.raise_for_status()
+    id_token = response.json()["id_token"]
+    signing_key = jwt.PyJWKClient(_GOOGLE_JWKS, timeout=10).get_signing_key_from_jwt(id_token)
+    claims = jwt.decode(
+        id_token,
+        signing_key.key,
+        algorithms=["RS256"],
+        audience=os.environ["GOOGLE_CLIENT_ID"],
+        issuer="https://accounts.google.com",
+    )
+    if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+        raise ValueError("Google sign-in nonce did not match")
+    return claims
 
 
 def connect() -> sqlite3.Connection:
@@ -270,7 +329,12 @@ def _render(name: str, request: Request, status_code: int = 200, **context: obje
     return templates.TemplateResponse(
         request=request,
         name=name,
-        context={"csrf_token": csrf_token(request), **context},
+        context={
+            "csrf_token": csrf_token(request),
+            "google_enabled": google_enabled(),
+            "byok_only": byok_only(),
+            **context,
+        },
         status_code=status_code,
     )
 
@@ -361,6 +425,97 @@ def login(
     return response
 
 
+@router.get("/auth/google", include_in_schema=False)
+def google_sign_in(request: Request):
+    if not google_enabled():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google sign-in is not configured")
+    state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=")
+    transaction = _serializer("google-oauth").dumps(
+        {"state": state, "nonce": nonce, "verifier": verifier}
+    )
+    query = urlencode(
+        {
+            "client_id": os.environ["GOOGLE_CLIENT_ID"],
+            "redirect_uri": _google_redirect_uri(request),
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": challenge.decode(),
+            "code_challenge_method": "S256",
+        }
+    )
+    response = RedirectResponse(
+        f"{_GOOGLE_AUTHORIZE}?{query}", status_code=status.HTTP_303_SEE_OTHER
+    )
+    response.set_cookie(
+        _GOOGLE_COOKIE,
+        transaction,
+        max_age=_GOOGLE_MAX_AGE,
+        httponly=True,
+        secure=_secure_cookies,
+        samesite="lax",
+        path="/auth/google",
+    )
+    return response
+
+
+@router.get("/auth/google/callback", include_in_schema=False)
+def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    response = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+    response.delete_cookie(_GOOGLE_COOKIE, path="/auth/google")
+    try:
+        transaction = _serializer("google-oauth").loads(
+            request.cookies.get(_GOOGLE_COOKIE, ""), max_age=_GOOGLE_MAX_AGE
+        )
+        if (
+            error
+            or not code
+            or not hmac.compare_digest(state, transaction["state"])
+            or not google_enabled()
+        ):
+            raise ValueError("Invalid Google sign-in response")
+        claims = _exchange_google_code(
+            code, transaction["verifier"], _google_redirect_uri(request), transaction["nonce"]
+        )
+        subject = str(claims["sub"])
+        email = str(claims["email"]).strip().casefold()
+        if not subject or len(subject) > 255 or not claims.get("email_verified"):
+            raise ValueError("Google did not verify this email")
+        if "@" not in email or len(email) > 320:
+            raise ValueError("Google returned an invalid email")
+        name = str(claims.get("name") or email.split("@", 1)[0]).strip()[:100]
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM users WHERE google_sub = ?", (subject,)
+            ).fetchone()
+            if row is None:
+                row = connection.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if row is None:
+                cursor = connection.execute(
+                    "INSERT INTO users (email, display_name, password_hash, google_sub) "
+                    "VALUES (?, ?, '', ?)",
+                    (email, name, subject),
+                )
+                user_id = cursor.lastrowid
+            else:
+                user_id = row["id"]
+                connection.execute(
+                    "UPDATE users SET google_sub = ?, email = ? WHERE id = ?",
+                    (subject, email, user_id),
+                )
+    except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
+        return response
+    except (httpx.HTTPError, jwt.PyJWTError, sqlite3.Error):
+        return response
+    response = RedirectResponse("/settings", status_code=status.HTTP_303_SEE_OTHER)
+    response.delete_cookie(_GOOGLE_COOKIE, path="/auth/google")
+    _set_session(response, user_id)
+    return response
+
+
 @router.post("/logout")
 def logout(request: Request, csrf: str = Form(...)):
     require_user(request)
@@ -390,6 +545,11 @@ def update_settings(
     if model not in MODEL_CHOICES or auth_method not in {"subscription", "api_key"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model settings"
+        )
+    if byok_only() and auth_method != "api_key":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This deployment requires your own API key",
         )
     encrypted_api_key = user._encrypted_api_key
     if clear_api_key:

@@ -30,6 +30,9 @@
         </label>
         {% endfor %}
       </fieldset>
+      {% if byok_only %}
+      <input type="hidden" name="auth_method" value="api_key">
+      {% else %}
       <fieldset>
         <legend>Access method</legend>
         <label class="choice">
@@ -41,11 +44,17 @@
           <span>API key</span>
         </label>
       </fieldset>
+      {% endif %}
       <section class="setup-notes" aria-label="Provider setup instructions">
         <h2>Before generating</h2>
+        {% if byok_only %}
+        <p>Enter an API key from your selected provider. Usage is billed directly to your provider account.</p>
+        <p>Your key is supplied only to your generated job's isolated model process. SloppyPic does not use a site-owned subscription.</p>
+        {% else %}
         <p><strong>Claude:</strong> subscription access requires a logged-in <code>claude</code> CLI.</p>
         <p><strong>Codex and OpenCode:</strong> subscription access uses the corresponding provider logged in through OMP.</p>
         <p><strong>API key:</strong> the selected key is supplied only to your generated job's isolated model process. Usage is billed per generated job by your provider.</p>
+        {% endif %}
       </section>
       <label for="api_key">{% if user.has_api_key %}Replace saved API key{% else %}API key{% endif %}</label>
       <input id="api_key" name="api_key" type="password" maxlength="4096" autocomplete="new-password" placeholder="{% if user.has_api_key %}Leave blank to keep the saved key{% else %}Enter a provider API key{% endif %}">

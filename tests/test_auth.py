@@ -214,3 +214,83 @@ def test_api_key_encryption_detects_tampering(client):
     tampered = __import__("base64").urlsafe_b64encode(payload).decode("ascii")
     with pytest.raises(ValueError, match="Invalid encrypted API key"):
         auth._decrypt_api_key(tampered)
+
+
+def start_google(client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-secret")
+    response = client.get("/auth/google", follow_redirects=False)
+    assert response.status_code == 303
+    from urllib.parse import parse_qs, urlparse
+
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["redirect_uri"] == ["http://testserver/auth/google/callback"]
+    return query["state"][0]
+
+
+def google_claims(*args):
+    return {
+        "sub": "google-user-123",
+        "email": EMAIL,
+        "email_verified": True,
+        "name": "Google Artist",
+    }
+
+
+def test_google_creates_account_with_pkce_and_signed_state(client, monkeypatch):
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    response = client.get(
+        f"/auth/google/callback?code=test-code&state={state}", follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings"
+    assert client.get("/settings").status_code == 200
+    with auth.connect() as connection:
+        row = connection.execute("SELECT * FROM users").fetchone()
+    assert row["google_sub"] == "google-user-123"
+    assert row["password_hash"] == ""
+
+
+def test_google_links_existing_verified_email_account(client, monkeypatch):
+    register(client)
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    client.get(f"/auth/google/callback?code=test-code&state={state}")
+    with auth.connect() as connection:
+        rows = connection.execute("SELECT * FROM users").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["google_sub"] == "google-user-123"
+    assert auth._password_matches(PASSWORD, rows[0]["password_hash"])
+
+
+def test_google_rejects_bad_state_and_unverified_email(client, monkeypatch):
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    client.get("/auth/google/callback?code=test-code&state=wrong-state")
+    assert client.get("/settings").status_code == 401
+
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(
+        auth, "_exchange_google_code", lambda *args: {**google_claims(), "email_verified": False}
+    )
+    client.get(f"/auth/google/callback?code=test-code&state={state}")
+    assert client.get("/settings").status_code == 401
+    with auth.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def test_byok_only_rejects_subscription_access(client, monkeypatch):
+    monkeypatch.setenv("SLOPPYPIC_BYOK_ONLY", "1")
+    register(client)
+    token = csrf_from(client.get("/settings"))
+    response = client.post(
+        "/settings",
+        data={"model": "claude", "auth_method": "subscription", "csrf": token},
+    )
+    assert response.status_code == 400
+    with auth.connect() as connection:
+        row = connection.execute("SELECT * FROM users").fetchone()
+    with pytest.raises(ValueError, match="requires your own API key"):
+        auth._user_from_row(row).model_environment()

@@ -78,6 +78,9 @@ button:hover { background: #d04e32; }
 .hint { margin: 0; color: #766e63; font-size: .8rem; line-height: 1.5; }
 .auth-switch { margin: 1.5rem 0 0; color: #6f685e; font-size: .9rem; text-align: center; }
 a { color: #a33d27; font-weight: 700; text-underline-offset: .2em; }
+.google-button { display: block; padding: .75rem 1rem; border: 1px solid #c9c2b6; border-radius: .55rem; background: #fff; color: #25221e; text-align: center; text-decoration: none; }
+.google-button:hover { border-color: #25221e; }
+.auth-divider { margin: 1rem 0; color: #766e63; font-size: .8rem; text-align: center; }
 
 .error, .success {
   padding: .8rem 1rem;

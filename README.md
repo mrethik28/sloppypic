@@ -31,3 +31,14 @@ For a deployed server, omit `SLOPPYPIC_ENV=development`, use HTTPS, and set `SLO
 Each user can choose Claude, Codex or OpenCode in **Settings**. Claude subscription jobs use the logged-in `claude` CLI. Codex and OpenCode subscription jobs use providers logged in through OMP. A user can instead save an API key; it is encrypted in SQLite and passed only to that user's job subprocess. Set `SLOPPYPIC_MODEL` in a custom launch environment to override the default OMP model.
 
 External asset search and an asset library are not part of this version.
+## Google sign-in
+
+Create a Web OAuth client in Google Cloud Console and register this callback:
+
+```text
+https://YOUR_DOMAIN/auth/google/callback
+```
+
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server environment. Google sign-in uses Authorization Code with PKCE, signed one-time state, nonce and verified ID tokens. A verified Google email can link to an existing email/password account.
+
+For a hosted bring-your-own-key deployment, set `SLOPPYPIC_BYOK_ONLY=1`. This removes subscription access and prevents jobs from using subscriptions installed on the server.

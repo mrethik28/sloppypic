@@ -284,5 +284,71 @@ def test_home_lists_only_current_users_projects(client_factory):
     home = client.get("/", headers={"X-User-Id": "1"})
     assert "My unique launch poster" in home.text
     assert "Somebody else's poster" not in home.text
-    assert 'href="/intake"' in home.text
     assert 'href="/settings"' in home.text
+
+
+def test_drafts_and_finished_posters_show_while_the_job_runs(client_factory):
+    ready, finish = threading.Event(), threading.Event()
+
+    def runner(command, **kwargs):
+        folder = Path(command[command.index("--out") + 1]) / "reducer"
+        folder.mkdir()
+        (folder / "v1.png").write_bytes(b"draft")
+        (folder / "v1.html").write_text("private")
+        (folder / "poster.png").write_bytes(b"final")
+        (folder / "result.json").write_text(json.dumps({"title": "Early", "styles": ["flat"]}))
+        ready.set()
+        assert finish.wait(2)
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    project_id = post(client).json()["id"]
+    assert ready.wait(1)
+    assert wait_for(client, project_id, "running")["posters"][0]["title"] == "Early"
+    draft = f"/api/projects/{project_id}/files/reducer/v1.png"
+    assert client.get(draft, headers={"X-User-Id": "1"}).content == b"draft"
+    assert client.get(draft, headers={"X-User-Id": "2"}).status_code == 404
+    source = draft.replace(".png", ".html")
+    assert client.get(source, headers={"X-User-Id": "1"}).status_code == 404
+    finish.set()
+    wait_for(client, project_id, "complete")
+
+
+def test_references_are_shown_to_their_owner_only(client_factory):
+    def runner(command, **kwargs):
+        run_dir = Path(command[command.index("--out") + 1])
+        (run_dir / "reference-1.png").write_bytes(b"mine")
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    project_id = post(client).json()["id"]
+    (url,) = wait_for(client, project_id, "complete")["references"]
+    assert client.get(url, headers={"X-User-Id": "1"}).content == b"mine"
+    assert client.get(url, headers={"X-User-Id": "2"}).status_code == 404
+    other = url.replace("reference-1.png", "request.txt")
+    assert client.get(other, headers={"X-User-Id": "1"}).status_code == 404
+
+
+def test_missing_api_key_is_explained_and_frees_the_slot(client_factory, monkeypatch):
+    client = client_factory(lambda *args, **kwargs: SimpleNamespace(returncode=0))
+
+    def no_key(self):
+        raise ValueError("No API key is saved for this account")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(User, "model_environment", no_key)
+        for _ in range(3):
+            response = post(client)
+            assert response.status_code == 400
+            assert "API key" in response.json()["detail"]
+    assert post(client).status_code == 202
+
+
+def test_restart_ends_unfinished_jobs(client_factory, tmp_path):
+    client = client_factory(lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    project_id = post(client).json()["id"]
+    wait_for(client, project_id, "complete")
+    with sqlite3.connect(tmp_path / "test.db") as connection:
+        connection.execute("UPDATE projects SET status = 'running'")
+    second = client_factory(lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    assert "restarted" in wait_for(second, project_id, "failed")["error"]

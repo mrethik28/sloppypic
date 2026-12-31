@@ -1,43 +1,76 @@
 {% extends "base.html" %}
+{% from "_personas.html" import avatar %}
+{% block scripts %}<script src="/static/composer.js" defer></script>{% endblock %}
 {% block content %}
-{% if user %}
-  <section class="heading-row">
-    <div>
-      <p class="eyebrow">Your studio</p>
-      <h1>Posters with a point of view.</h1>
+<section class="ask">
+  <h1>What goes on the wall?</h1>
+  <form id="composer" class="composer" data-signed-in="{{ 'true' if user else 'false' }}">
+    <div class="crew">
+      {% for name in ["reducer", "storyteller", "maximalist", "typographer"] %}{{ avatar(name) }}{% endfor %}
     </div>
-    <a class="button" href="/intake">Make a poster</a>
-  </section>
-  {% if projects %}
-    <section class="project-list" aria-label="Your projects">
-      {% for project in projects %}
-        <a class="project-row" href="/projects/{{ project['id'] }}">
-          <div>
-            <span class="status status-{{ project['status'] }}">{{ project['status'] }}</span>
-            <h2>{{ project['request'] }}</h2>
-            <time>{{ project['created_at'][:10] }}</time>
-          </div>
-          <span aria-hidden="true">→</span>
-        </a>
-      {% endfor %}
-    </section>
-  {% else %}
-    <section class="empty-state">
-      <p class="eyebrow">A fresh canvas</p>
-      <h2>Nothing generated yet.</h2>
-      <p>Bring a rough idea. SloppyPic will turn it into three distinct, finished posters.</p>
-      <a class="button" href="/intake">Start your first poster</a>
-    </section>
-  {% endif %}
+    <div class="bar">
+      <ul id="previews" class="previews" aria-label="Reference images"></ul>
+      <label class="visually-hidden" for="request">Describe your poster</label>
+      <textarea id="request" rows="2" maxlength="10000" placeholder="A jazz night on 19 January at Hobart Rd. Maybe with an instrument." aria-describedby="composer-hint"></textarea>
+      <div class="bar-tools">
+        <button id="attach" class="tool" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Add images</span>
+        </button>
+        <input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+        <div class="style-picker">
+          <button id="style-button" class="tool" type="button" aria-expanded="false" aria-controls="style-menu">
+            <span class="visually-hidden">Art style: </span><span id="style-label">Any style</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </button>
+          <fieldset id="style-menu" class="style-menu" hidden>
+            <legend class="visually-hidden">Art style</legend>
+            <label class="style-option">
+              <input type="radio" name="style" value="" data-label="Any style" checked>
+              <span class="style-any" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span><strong>Any style</strong><small>Each designer chooses a different one</small></span>
+            </label>
+            {% for style in styles %}
+            <label class="style-option">
+              <input type="radio" name="style" value="{{ style.name }}" data-label="{{ style.name | title }}">
+              <img src="/static/styles/{{ style.name }}.webp" width="48" height="60" alt="" loading="lazy">
+              <span><strong>{{ style.name | title }}</strong><small>{{ style.suits | capitalize }}</small></span>
+            </label>
+            {% endfor %}
+          </fieldset>
+        </div>
+        <button id="send" class="send" type="submit">
+          <span>Make posters</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </div>
+    </div>
+    <p id="composer-hint" class="hint">Three designers make one poster each. Paste or drop up to 5 images for reference.</p>
+    <p id="message" class="notice" role="alert" hidden></p>
+  </form>
+</section>
+
+{% if projects %}
+<section class="wall" aria-labelledby="wall-title">
+  <h2 id="wall-title">Your posters</h2>
+  <div class="projects">
+    {% for project in projects %}
+    <a class="project" href="/projects/{{ project.id }}">
+      <span class="project-posters">
+        {% for poster in project.posters[:3] if poster.files.png %}<img src="{{ poster.files.png }}" alt="" loading="lazy">{% else %}<span class="blank">{{ {"queued": "In the queue", "running": "Designers at work", "failed": "Did not finish"}.get(project.status, "No posters") }}</span>{% endfor %}
+      </span>
+      <strong>{{ project.request }}</strong>
+      <small>{{ project.created_at[:10] }}{% if project.status == "running" %} · in progress{% elif project.status == "failed" %} · failed{% endif %}</small>
+    </a>
+    {% endfor %}
+  </div>
+</section>
 {% else %}
-  <section class="hero">
-    <p class="eyebrow">Deliberately not generated-looking</p>
-    <h1>Your rough idea.<br>Posters with taste.</h1>
-    <p>Describe what you need and get three original, print-ready directions—not the same AI gloss.</p>
-    <div class="actions">
-      <a class="button" href="/register">Make something good</a>
-      <a href="/login">Already have an account? Log in</a>
-    </div>
-  </section>
+<section class="wall" aria-labelledby="wall-title">
+  <h2 id="wall-title">Made here, from one sentence each</h2>
+  <div class="examples" tabindex="0" role="group" aria-label="Example posters">
+    {% for file, alt in examples.items() %}<img src="/static/wall/{{ file }}.webp" width="480" height="600" alt="{{ alt }}" loading="lazy">{% endfor %}
+  </div>
+</section>
 {% endif %}
 {% endblock %}

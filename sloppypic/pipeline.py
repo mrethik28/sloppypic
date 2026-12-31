@@ -15,6 +15,7 @@ from . import llm, poster
 PROMPTS = Path(__file__).parent.parent / "prompts"
 PERSONAS = sorted(path.stem for path in (PROMPTS / "personas").glob("*.md"))
 STYLES = sorted(path.stem for path in (PROMPTS / "styles").glob("*.md"))
+EVENTS = "events.jsonl"
 POLISH_ROUNDS = 2
 FIX_ROUNDS = 2
 
@@ -143,6 +144,12 @@ class Run:
         minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
         print(f"[{self.out.name} {minutes}:{seconds:02}] {message}", flush=True)
 
+    def tell(self, kind: str, persona: str = "", **data) -> None:
+        """Records a step for anyone watching the run."""
+        line = json.dumps({"kind": kind, "persona": persona, **data}, ensure_ascii=False)
+        with self._lock, (self.out / EVENTS).open("a") as file:
+            file.write(line + "\n")
+
     def ask(self, prompt: str, model: str, **options) -> llm.Reply:
         try:
             reply = llm.ask(prompt, model, **options)
@@ -260,6 +267,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
         path.write_text(html)
         shot = poster.render(path, brief["text"])
         run.log(f"{name}: v{count}" + (f", issues: {shot.issues}" if shot.issues else ""))
+        run.tell("drafted", name, version=count)
         return path, shot
 
     path, shot = draw(f"# Brief\n{text}")
@@ -272,6 +280,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
 
     previous, reviews = None, []
     for round_ in range(run.fixes + 1):
+        run.tell("reviewing", name)
         stranger = run.ask(fill("stranger"), llm.SONNET, images=(shot.png,)).text
         images = "The only image is the poster."
         if previous:
@@ -289,12 +298,14 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
         verdict = run.ask(prompt, llm.OPUS, images=shots, schema=REVIEW).data
         reviews.append({"version": path.stem, "stranger": stranger, **verdict})
         run.log(f"{name}: {path.stem} {'approved' if verdict['approve'] else 'needs fixes'}")
+        run.tell("reviewed", name, approve=verdict["approve"], fixes=verdict["fixes"])
         if previous:
             broke = bool(shot.issues) and not previous[1].issues
             repaired = bool(previous[1].issues) and not shot.issues
             if broke or (verdict["better"] == "previous" and not repaired):
                 path, shot = previous
                 run.log(f"{name}: kept {path.stem}, the change made it worse")
+                run.tell("kept", name, version=int(path.stem[1:]))
                 break
         if round_ == run.fixes or (verdict["approve"] and not shot.issues):
             break
@@ -329,26 +340,35 @@ def make(
     out.mkdir(parents=True, exist_ok=True)
     run = Run(request.strip(), out, fixes, images=list(images or []), style=style)
     (out / "request.txt").write_text(run.request + "\n")
+    (out / EVENTS).unlink(missing_ok=True)
     run.log("researching")
+    run.tell("researching")
     findings = run.saved("research.json", lambda: research(run))
+    run.tell("researched", personas=findings["personas"], cliches=findings["cliches"][:3])
 
     briefs = []
     for person in findings["personas"]:
         name = person["name"]
         if any(b["persona"] == name for b in briefs):
             continue
+        run.tell("thinking", name)
         brief = run.saved(
             f"{name}/brief.json", lambda n=name: write_brief(run, n, findings, briefs, fuse)
         )
+        shown = ("considered", "title", "idea", "color", "type", "styles")
+        run.tell("briefed", name, **{key: brief[key] for key in shown})
         run.log(f"{name} ({' + '.join(brief['styles'])}): {brief['title']}. {brief['idea']}")
         briefs.append(brief)
 
     def finish(brief: dict) -> dict:
         name = brief["persona"]
         try:
-            return run.saved(f"{name}/result.json", lambda: build(run, brief, out / name))
+            result = run.saved(f"{name}/result.json", lambda: build(run, brief, out / name))
+            run.tell("finished", name)
+            return result
         except Exception as error:  # noqa: BLE001 - one failed poster must not lose the other two
             run.log(f"{name}: failed: {error}")
+            run.tell("failed", name)
             return {"title": brief["title"], "error": str(error)}
 
     with ThreadPoolExecutor(len(briefs)) as pool:

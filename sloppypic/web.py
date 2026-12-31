@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -28,7 +29,18 @@ MAX_STYLE_LENGTH = 500
 MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
 MAX_JOBS_GLOBAL = 4
-POSTER_FILENAMES = {"poster.html", "poster.png", "poster.pdf"}
+POSTER_FILENAME = re.compile(r"poster\.(html|png|pdf)|v\d+\.png")
+REFERENCE_FILENAME = re.compile(r"reference-\d\.(png|jpg|webp)")
+EXAMPLES = {
+    "books-storyteller": "The Bacon Bookmark, a book sale poster",
+    "grief-reducer": "Grief Leans on Tuesday, a support group poster",
+    "jazz-maximalist": "Follow That Horn, a jazz night poster",
+    "brunch-storyteller": "Cold Feet, a brunch menu",
+    "books-maximalist": "Neck and Neck, a book sale poster",
+    "grief-storyteller": "Bring the Elephant, a support group poster",
+    "jazz-reducer": "Sign of Jazz, a jazz night poster",
+    "brunch-maximalist": "Straight from Bed, a brunch menu",
+}
 PACKAGE_DIR = Path(__file__).parent
 
 
@@ -138,8 +150,6 @@ def _project(connection: Any, project_id: str, user_id: int) -> Any:
 
 
 def _posters(row: Any) -> list[dict[str, Any]]:
-    if row["status"] != "complete":
-        return []
     run_dir = Path(row["run_dir"])
     posters = []
     for result_path in sorted(run_dir.glob("*/result.json")):
@@ -170,6 +180,8 @@ def _posters(row: Any) -> list[dict[str, Any]]:
 
 
 def _project_json(row: Any) -> dict[str, Any]:
+    from .studio import report
+
     return {
         "id": row["id"],
         "request": row["request"],
@@ -178,6 +190,11 @@ def _project_json(row: Any) -> dict[str, Any]:
         "error": row["error"],
         "created_at": row["created_at"],
         "posters": _posters(row),
+        "references": [
+            f"/api/projects/{row['id']}/references/{path.name}"
+            for path in sorted(Path(row["run_dir"]).glob("reference-*"))
+        ],
+        **report(Path(row["run_dir"])),
     }
 
 
@@ -243,6 +260,11 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_created ON projects(user_id, created_at DESC)"
         )
+        # Jobs live in this process, so an unfinished one cannot survive a restart.
+        connection.execute(
+            "UPDATE projects SET status = 'failed', error = ? WHERE status IN ('queued', 'running')",
+            ("The server restarted before this job finished. Please try again.",),
+        )
         connection.commit()
 
     jobs = JobManager(database)
@@ -277,16 +299,19 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
     @app.get("/", response_class=None)
     def home(request: Request) -> Any:
         from .auth import connect, get_current_user
+        from .pipeline import STYLES, card
 
         user = get_current_user(request)
         projects = []
         if user is not None:
             with closing(connect()) as connection:
-                projects = connection.execute(
+                rows = connection.execute(
                     "SELECT * FROM projects WHERE user_id = ? ORDER BY created_at DESC",
                     (user.id,),
                 ).fetchall()
-        return page(request, "home.html", projects=projects)
+            projects = [{**dict(row), "posters": _posters(row)} for row in rows]
+        styles = [{"name": name, "suits": card("styles", name)[0]["suits"]} for name in STYLES]
+        return page(request, "home.html", projects=projects, styles=styles, examples=EXAMPLES)
 
     @app.post("/api/projects", status_code=status.HTTP_202_ACCEPTED)
     def create_project(
@@ -342,6 +367,9 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                 command.extend(("--image", str(image)))
             if style:
                 command.extend(("--style", style))
+        except ValueError as error:  # a missing API key or an expired image, worded for the user
+            jobs.release(user.id)
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
         except Exception:
             jobs.release(user.id)
             raise
@@ -364,7 +392,22 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
 
         with closing(connect()) as connection:
             row = _project(connection, project_id, user.id)
-        return page(request, "project.html", project=_project_json(row))
+        from .studio import designers
+
+        return page(request, "project.html", project=_project_json(row), designers=designers())
+
+    @app.get("/api/projects/{project_id}/references/{name}")
+    def project_reference(
+        project_id: str, name: str, user: Annotated[Any, Depends(_user)]
+    ) -> FileResponse:
+        from .auth import connect
+
+        with closing(connect()) as connection:
+            row = _project(connection, project_id, user.id)
+        path = Path(row["run_dir"]) / name
+        if not REFERENCE_FILENAME.fullmatch(name) or not path.is_file():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
+        return FileResponse(path)
 
     @app.get("/api/projects/{project_id}/files/{file_path:path}")
     def project_file(
@@ -378,7 +421,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         if (
             len(parts) != 2
             or parts[0] in {"", ".", ".."}
-            or parts[1] not in POSTER_FILENAMES
+            or not POSTER_FILENAME.fullmatch(parts[1])
             or Path(parts[0]).name != parts[0]
         ):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")

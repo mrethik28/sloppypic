@@ -1,91 +1,38 @@
 {% extends "base.html" %}
+{% from "_personas.html" import avatar %}
 {% block title %}{{ project.request[:60] }} · SloppyPic{% endblock %}
+{% block scripts %}<script src="/static/studio.js" defer></script>{% endblock %}
 {% block content %}
-<section id="project" data-status-url="/api/projects/{{ project.id }}">
-  <div class="heading-row">
-    <div>
-      <a class="back-link" href="/">← All projects</a>
-      <p class="eyebrow">Poster request</p>
-      <h1>{{ project.request }}</h1>
-      {% if project.style %}<p class="style-note">Style: {{ project.style }}</p>{% endif %}
+<div id="studio" class="studio" data-url="/api/projects/{{ project.id }}" data-files="/api/projects/{{ project.id }}/files/">
+  <h1 class="visually-hidden">{{ project.request }}</h1>
+  <section class="talk" aria-label="Conversation with the designers">
+    <div class="bubble you">
+      {% if project.references %}<div class="references">{% for url in project.references %}<img src="{{ url }}" alt="Your reference image {{ loop.index }}">{% endfor %}</div>{% endif %}
+      <p>{{ project.request }}</p>
+      {% if project.style %}<small>Style: {{ project.style | title }}</small>{% endif %}
     </div>
-    <span id="status" class="status status-{{ project.status }}">{{ project.status }}</span>
-  </div>
-  <p id="progress" class="progress" role="status">Preparing your posters. You can leave this page and come back any time.</p>
-  <p id="error" class="error" role="alert" hidden></p>
-  <section id="gallery" class="gallery" aria-label="Finished posters"></section>
-  <template id="poster-template">
-    <article class="poster-card">
-      <a class="poster-preview"><img alt=""></a>
-      <div class="poster-details">
-        <h2></h2>
-        <p class="poster-styles"></p>
-        <div class="poster-links"></div>
-        <a class="button secondary edit-link">Edit poster</a>
-      </div>
-    </article>
-  </template>
-</section>
-<script>
-(() => {
-  const root = document.getElementById('project');
-  const statusLabel = document.getElementById('status');
-  const progress = document.getElementById('progress');
-  const error = document.getElementById('error');
-  const gallery = document.getElementById('gallery');
-  const template = document.getElementById('poster-template');
-  let timer;
+    <div id="thread" class="thread" role="log" aria-live="polite"></div>
+    <div id="typing" class="typing" hidden></div>
+    <p id="notice" class="notice" role="alert" hidden></p>
+  </section>
+  <section class="easels" aria-label="Posters">
+    <p id="status" class="status" role="status"></p>
+    <div id="easels" class="easel-row">
+      {% for _ in range(3) %}<div class="easel blank-easel" aria-hidden="true"><div class="sheet"></div></div>{% endfor %}
+    </div>
+  </section>
+</div>
 
-  function render(project) {
-    statusLabel.textContent = project.status;
-    statusLabel.className = `status status-${project.status}`;
-    progress.hidden = project.status === 'complete' || project.status === 'failed';
-    error.hidden = !project.error;
-    error.textContent = project.error;
-    if (project.status !== 'complete') {
-      timer = window.setTimeout(load, 2000);
-      return;
-    }
-    progress.textContent = '';
-    gallery.replaceChildren();
-    for (const poster of project.posters) {
-      const card = template.content.cloneNode(true);
-      const image = card.querySelector('img');
-      image.src = poster.files.png || poster.files.pdf || poster.files.html;
-      image.alt = poster.title;
-      card.querySelector('.poster-preview').href = poster.files.html || poster.files.png;
-      card.querySelector('h2').textContent = poster.title;
-      card.querySelector('.poster-styles').textContent = poster.styles.join(' + ');
-      const links = card.querySelector('.poster-links');
-      for (const kind of ['html', 'png', 'pdf']) {
-        if (!poster.files[kind]) continue;
-        const link = document.createElement('a');
-        link.href = poster.files[kind];
-        link.textContent = kind.toUpperCase();
-        links.append(link);
-      }
-      card.querySelector('.edit-link').href = poster.edit_url;
-      gallery.append(card);
-    }
-    if (!project.posters.length) {
-      progress.hidden = false;
-      progress.textContent = 'The job finished, but no complete posters were produced.';
-    }
-  }
-
-  async function load() {
-    window.clearTimeout(timer);
-    try {
-      const response = await fetch(root.dataset.statusUrl, {headers: {'Accept': 'application/json'}});
-      if (!response.ok) throw new Error('status');
-      render(await response.json());
-    } catch (_) {
-      progress.hidden = false;
-      progress.textContent = 'Reconnecting to check your poster status…';
-      timer = window.setTimeout(load, 4000);
-    }
-  }
-  load();
-})();
-</script>
+{% for designer in designers %}
+<template data-designer="{{ designer.id }}" data-name="{{ designer.name }}">{{ avatar(designer.id) }}</template>
+{% endfor %}
+<template id="easel">
+  <article class="easel">
+    <div class="easel-top"><h2></h2></div>
+    <div class="sheet"><p class="sheet-note"></p></div>
+    <p class="easel-title"><strong></strong><span></span></p>
+    <ol class="steps"><li>Idea</li><li>Draw</li><li>Review</li></ol>
+    <div class="easel-links"></div>
+  </article>
+</template>
 {% endblock %}

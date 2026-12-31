@@ -74,6 +74,17 @@ def test_upload_enforces_per_owner_limit(upload_database, monkeypatch):
     assert intake._store_upload(image_bytes(), 8, root, connection)["id"]
 
 
+def test_abandoned_uploads_do_not_block_new_ones(upload_database, monkeypatch):
+    connection, root = upload_database
+    monkeypatch.setattr(intake, "MAX_IMAGES", 1)
+    intake._store_upload(image_bytes(), 7, root, connection)
+    old = Path(connection.execute("SELECT path FROM uploads").fetchone()["path"])
+    with connection:
+        connection.execute("UPDATE uploads SET created_at = '2020-01-01T00:00:00+00:00'")
+    assert intake._store_upload(image_bytes(), 7, root, connection)["id"]
+    assert not old.exists()
+
+
 def test_consume_rejects_another_owners_upload_and_preserves_it(upload_database):
     connection, root = upload_database
     stored = intake._store_upload(image_bytes(), 7, root, connection)

@@ -24,7 +24,7 @@ The prompts are in `prompts/`. `examples/jazz/` is the first hand-run test.
 SLOPPYPIC_ENV=development uv run uvicorn sloppypic.web:create_app --factory --reload
 ```
 
-Open http://127.0.0.1:8000 and create an account. The app includes multimodal intake, background poster jobs, a result gallery and a direct-manipulation editor. Projects and account data are stored in `sloppypic.db`. The application secret is stored beside it in `secret.key`; back up both files together.
+Open http://127.0.0.1:8000 and create an account. Describe the poster in the chat bar, paste or drop reference images, and choose an art style if you want one. While the posters are made, each designer explains its ideas, colors, type and fixes, and its drafts appear on the wall. Finished posters open in a direct-manipulation editor. Projects and account data are stored in `sloppypic.db`. The application secret is stored beside it in `secret.key`; back up both files together.
 
 For a deployed server, omit `SLOPPYPIC_ENV=development`, use HTTPS, and set `SLOPPYPIC_SECRET_KEY` to a long random value. Secure cookies are enabled outside development and test environments.
 

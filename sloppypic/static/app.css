@@ -72,7 +72,7 @@ img { display: block; max-width: 100%; }
 .bar:has(.popover:not([hidden]), .style-menu:not([hidden])) { z-index: 3; }
 .composer:focus-within .crew .avatar { transform: translateY(-5px); }
 .bar { position: relative; padding: 18px 16px 14px; border-radius: 22px; background: #fff; color: var(--ink); }
-.composer.dropping .bar { outline: 4px dashed var(--sun); outline-offset: 5px; }
+.composer.dropping .bar, .bar.dropping { outline: 4px dashed var(--sun); outline-offset: 5px; }
 .bar :focus-visible { outline-color: #17624a; }
 .bar textarea { display: block; width: 100%; min-height: 60px; max-height: 40dvh; padding: 2px 6px; border: 0; background: none; font-size: 1.1875rem; line-height: 1.5; resize: none; }
 .bar textarea:focus { outline: none; }
@@ -88,10 +88,15 @@ img { display: block; max-width: 100%; }
 .composer > .hint { margin-top: 14px; text-align: center; }
 .composer > .notice { margin-top: 14px; }
 
-.previews { display: flex; flex-wrap: wrap; gap: 10px; }
+/* Images the client adds. A logo must be visible as a whole, so nothing is cut off. */
+.previews { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 12px; }
+.previews:empty { display: none; }
 .previews:not(:empty) { margin-bottom: 14px; }
 .previews li { position: relative; }
-.previews img { width: 76px; height: 76px; border-radius: 12px; object-fit: cover; }
+.previews img { width: 100%; height: 96px; padding: 8px; border-radius: 12px 12px 0 0; object-fit: contain; background: #dde7df; }
+.previews [aria-busy] img, .previews :disabled { opacity: .5; }
+.role { width: 100%; min-height: 44px; padding: 0 32px 0 12px; border: 0; border-radius: 0 0 12px 12px; appearance: none; background: #e9efea url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2312251d' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E") no-repeat right 8px center / 18px; color: var(--ink); color-scheme: light; font: inherit; font-weight: 600; cursor: pointer; }
+.role:hover { background-color: #d5e1d8; }
 .previews button { position: absolute; top: -8px; right: -8px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 2px solid #fff; border-radius: 50%; background: var(--ink); color: #fff; }
 .previews button::after { content: ""; position: absolute; inset: -9px; }
 .previews button svg { width: 14px; height: 14px; }
@@ -201,9 +206,13 @@ button.paper { transition: transform .25s var(--ease); }
 .side-top { flex: none; max-height: 100%; }
 .side-top:has(.questions) { overflow-y: auto; }
 .side-top .facts + .shelf { margin-top: 14px; }
-.asked { display: flex; flex-wrap: wrap; gap: 8px; }
-.asked img { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; }
-.asked p { flex-basis: 100%; max-height: 4.5em; overflow-y: auto; overflow-wrap: anywhere; font-weight: 600; }
+.asked { max-height: 4.5em; overflow-y: auto; overflow-wrap: anywhere; font-weight: 600; }
+.pictures { display: flex; gap: 10px; margin: 0 -4px; padding: 12px 4px 6px; overflow-x: auto; }
+.pictures:empty { display: none; }
+.pictures li { display: flex; flex: none; }
+.pictures img { width: 60px; height: 52px; padding: 4px; border-radius: 12px 0 0 12px; object-fit: contain; background: #dde7df; }
+.pictures img:last-child { border-radius: 12px; }
+.pictures .role { width: 166px; border-radius: 0 12px 12px 0; }
 .facts { display: flex; align-items: center; gap: 8px; color: var(--chalk-soft); font-size: .9375rem; }
 .facts label { flex: none; }
 .facts input { flex: 1; min-width: 0; min-height: 44px; padding: 0 10px; border: 2px solid transparent; border-radius: 10px; background: none; color: var(--chalk); font-weight: 600; text-overflow: ellipsis; }
@@ -259,6 +268,10 @@ button.cover:hover { transform: translateX(-6px); }
 .tag img { width: 24px; height: 30px; }
 .tag .round { width: 40px; height: 40px; border-radius: 10px; }
 .side .bar .send { width: 48px; padding: 0; justify-content: center; }
+.side .previews { grid-template-columns: repeat(auto-fill, 64px); padding-top: 8px; }
+.side .previews img { height: 64px; padding: 4px; border-radius: 12px; }
+.shots { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.shots img { width: 96px; height: 72px; border-radius: 8px; object-fit: contain; background: #dde7df; }
 .side .bar .bar-tools { margin-top: 4px; }
 
 /* The host asks first, then leaves */

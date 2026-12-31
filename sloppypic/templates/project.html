@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_personas.html" import avatar %}
 {% block title %}{{ project.request[:60] }} · SloppyPic{% endblock %}
-{% block scripts %}<script src="/static/studio.js" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/images.js" defer></script><script src="/static/studio.js" defer></script>{% endblock %}
 {% block status %}<p id="status" class="status" role="status"></p>{% endblock %}
 {% block content %}
 <div id="studio" class="studio" data-url="/api/projects/{{ project.id }}" data-files="/api/projects/{{ project.id }}/files/">
@@ -15,8 +15,11 @@
     <form id="bar" class="bar" hidden>
       <div id="tag" class="tag" hidden><img alt=""><span id="tag-text"></span>
         <button id="untag" class="round light" type="button" aria-label="Chat in general instead"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <ul id="previews" class="previews" aria-label="Images for this message"></ul>
       <textarea id="note" rows="1" maxlength="2000" aria-label="Message"></textarea>
       <div class="bar-tools">
+        <button id="attach" class="tool" type="button" aria-label="Add images"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <input id="files" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple hidden>
         <button id="stop" class="tool" type="button" hidden>Stop</button>
         <button id="send" class="send" aria-label="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
       </div>

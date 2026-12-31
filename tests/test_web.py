@@ -525,7 +525,8 @@ def studio_chat(client_factory):
                 return SimpleNamespace(returncode=1)
             change = "blue" in asked["text"]
             who = asked["to"] or pipeline.STUDIO
-            data = {"re": message, "change": change, "note": "Make it blue" if change else ""}
+            note = "Make it blue" if change else ""
+            data = {"re": message, "change": change, "note": note, "redraw": False}
             pipeline.chat(run_dir, who, "All right.", to=asked["to"], **data)
         return SimpleNamespace(returncode=0)
 
@@ -582,7 +583,7 @@ def test_a_wish_reaches_only_the_designer_in_the_tag(studio_chat):
     studio_chat.until(lambda now: ("change", "secret-1") in studio_chat.calls)
     line = studio_chat.steering()[-1]  # finished, so it starts again from the draft in view
     assert (line["action"], line["personas"]) == ("change", ["storyteller"])
-    assert (line["version"], line["final"]) == (1, 1)
+    assert (line["version"], line["final"], line["redraw"]) == (1, 1, False)
 
 
 def test_general_chat_asks_before_anyone_redraws(studio_chat):

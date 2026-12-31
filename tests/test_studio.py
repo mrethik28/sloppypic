@@ -22,7 +22,15 @@ def fake_studio(monkeypatch, broken=""):
             data = {"approve": True, "better": "latest", "fixes": [], "page": page}
         elif schema is pipeline.TALK:
             wants = "Make it" in prompt.split("What the client says now")[1]
-            data = {"change": wants, "note": "Make it blue" if wants else "", "reply": "Hello."}
+            note = "Make it blue" if wants else ""
+            data = {"change": wants, "note": note, "redraw": False, "reply": "Hello."}
+        elif schema in (pipeline.EDITS, pipeline.WISH):
+            # Corrections add a letter. A look at a wish finds nothing to repair.
+            edits = [{"find": "</html>", "replace": "x</html>", "every": False}]
+            data = {"edits": [] if "Look only for damage" in prompt else edits}
+            if schema is pipeline.WISH:
+                page = {"heading": "Your wish", "text": "Done."}
+                data |= {"page": page, "text": ["Jazz", "8 pm"], "color": ["#FFFF00: wall"]}
         elif schema:
             style = schema["properties"]["styles"]["items"]["enum"][0]
             data = {

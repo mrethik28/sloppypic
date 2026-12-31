@@ -206,8 +206,9 @@ def test_a_change_makes_a_new_draft_from_the_one_in_view(finished):
     assert (out / "reducer" / "poster.html").read_text() == final
     assert (out / "storyteller" / "result.json").read_bytes() == others
     # Earlier wishes and the audience still count.
-    review = [prompt for prompt in prompts if "Judge" in prompt][-1]
-    assert NOTE in review and "Now a dog" in review and "Neighbours" in review
+    plan = revisions(prompts)[-1]
+    assert NOTE in plan and "Now a dog" in plan and "Neighbours" in plan
+    assert not any("# Judge" in prompt for prompt in prompts)  # the client is the judge
 
 
 def test_changing_several_posters_leaves_the_rest_alone(finished):
@@ -282,3 +283,114 @@ def test_corrected_details_reach_the_next_step(finished):
     assert studio.report(out)["details"] == "Students, 9 pm"
     wish(out, "reducer")
     assert "Students, 9 pm" in prompts[0]
+
+
+# Small wishes
+
+
+def test_a_small_wish_needs_no_new_plan_and_no_review(finished):
+    prompts, out = finished
+    plan = json.loads((out / "reducer" / "brief.json").read_text())
+    assert wish(out, "reducer", redraw=False)
+    assert not revisions(prompts)
+    assert not any("# Judge" in prompt for prompt in prompts)
+    assert len(prompts) == 3  # the change, a fact check of the new text, one look for damage
+    member = state(out)
+    assert [draft["from"] for draft in member["drafts"]] == [0, 1]
+    assert (member["final"], member["stage"]) == (1, "done")
+    assert member["pages"][-1] == {"heading": "Your wish", "text": "Done.", "draft": 1}
+    brief = json.loads((out / "reducer" / "brief.json").read_text())
+    assert (brief["text"], brief["color"]) == (["Jazz", "8 pm"], ["#FFFF00: wall"])
+    assert brief["idea"] == plan["idea"]
+    assert any(NOTE in line for line in brief["on_purpose"])
+    final = out / "reducer" / f"{result_of(out)['final']}.html"
+    assert (out / "reducer" / "poster.html").read_bytes() == final.read_bytes()
+
+
+def answers(monkeypatch, schema, *replies):
+    """Replaces the next answers to one kind of question. The rest stay as they are."""
+    answer, left = llm.ask, list(replies)
+
+    def ask(prompt, model, **options):
+        reply = answer(prompt, model, **options)
+        if options.get("schema") is schema and left:
+            reply.data = reply.data | left.pop(0)
+        return reply
+
+    monkeypatch.setattr(llm, "ask", ask)
+
+
+BAD = {"edits": [{"find": "not in the file", "replace": "", "every": False}]}
+
+
+def test_an_edit_that_does_not_fit_is_tried_again(finished, monkeypatch):
+    prompts, out = finished
+    answers(monkeypatch, pipeline.WISH, BAD)
+    assert wish(out, "reducer", redraw=False)
+    assert "is not in the file: not in the file" in prompts[1]
+    assert not revisions(prompts)
+    assert len(state(out)["drafts"]) == 2
+
+
+def test_a_wish_that_no_edit_can_make_gets_a_new_plan(finished, monkeypatch):
+    prompts, out = finished
+    answers(monkeypatch, pipeline.WISH, BAD, BAD)
+    assert wish(out, "reducer", redraw=False)
+    assert len(revisions(prompts)) == 1
+    assert state(out)["stage"] == "done"
+
+
+def test_a_correction_that_does_not_fit_is_drawn_again(finished, monkeypatch):
+    prompts, out = finished
+    answers(monkeypatch, pipeline.EDITS, BAD, BAD)
+    assert wish(out, "reducer", redraw=True)
+    assert any("Reply with the complete corrected file" in prompt for prompt in prompts)
+    assert state(out)["stage"] == "done"
+
+
+def test_invented_facts_do_not_reach_the_poster(finished, monkeypatch):
+    prompts, out = finished
+    answers(monkeypatch, pipeline.PROBLEMS, {"problems": ["Nobody said 9 pm."]})
+    assert wish(out, "reducer", redraw=False)
+    assert "Nobody said 9 pm." in prompts[2]
+
+
+def test_a_small_wish_while_drawing_keeps_the_plan(studio_run):
+    prompts, report, _ = studio_run(is_polish_of_reducer, {**say("reducer"), "redraw": False})
+    assert not revisions(prompts)
+    reducer = next(member for member in report["team"] if member["id"] == "reducer")
+    assert [draft["from"] for draft in reducer["drafts"]] == [0, 1]
+    # The poster was not finished yet, so it is still judged.
+    assert any("# Judge" in p and NOTE in p for p in prompts)
+
+
+@pytest.mark.parametrize(
+    ("edits", "expected"),
+    [
+        ([("red", "blue", False)], "<p>blue</p>\n<b>green green</b>"),
+        ([("green", "x", True)], "<p>red</p>\n<b>x x</b>"),
+        ([("</p> <b>", "</p><b>", False)], "<p>red</p><b>green green</b>"),
+        ([("red", "blue", False), ("blue", "pink", False)], "<p>pink</p>\n<b>green green</b>"),
+        ([("green", "x", False)], ""),
+        ([("gold", "x", True)], ""),
+        ([(" ", "x", False)], ""),
+        ([("red", "blue", False), ("red", "pink", False)], ""),
+    ],
+)
+def test_edits_apply_completely_or_not_at_all(edits, expected):
+    html = "<p>red</p>\n<b>green green</b>"
+    edits = [dict(zip(("find", "replace", "every"), edit, strict=True)) for edit in edits]
+    text, problem = pipeline.apply_edits(html, edits)
+    assert (text, bool(problem)) == ((expected, False) if expected else (html, True))
+
+
+def test_edits_cannot_break_a_sound_poster():
+    html = (
+        "<!doctype html><html><head><style>body{width:1080px;height:1350px}</style></head>"
+        "<body><p>Jazz</p></body></html>"
+    )
+    for replace in ("<p>Jazz", "<p>Jazz</p><script>1</script>"):
+        edit = {"find": "<p>Jazz</p>", "replace": replace, "every": False}
+        text, problem = pipeline.apply_edits(html, [edit])
+        assert text == html
+        assert problem

@@ -104,7 +104,14 @@ REVIEW = _object(
     fixes=_texts(),
     page=PAGE,
 )
-TALK = _object(change={"type": "boolean"}, note=TEXT, reply=TEXT)
+EDITS = _object(
+    edits={
+        "type": "array",
+        "items": _object(find=TEXT, replace=TEXT, every={"type": "boolean"}),
+    }
+)
+WISH = _object(page=PAGE, **EDITS["properties"], text=_texts(), color=_texts())
+TALK = _object(change={"type": "boolean"}, note=TEXT, redraw={"type": "boolean"}, reply=TEXT)
 
 
 def fill(name: str, /, **values: str) -> str:
@@ -169,6 +176,39 @@ def html_from(reply: str) -> str | None:
     return poster.split_font_weights(text[start.start() :].strip() + "\n")
 
 
+def _sound(html: str) -> bool:
+    from .editor import validate_poster_html
+
+    try:
+        validate_poster_html(html)
+    except ValueError:
+        return False
+    return True
+
+
+def apply_edits(html: str, edits: list[dict]) -> tuple[str, str]:
+    """The edited file and nothing, or the old file and why an edit can't be used."""
+    text = html
+    for number, edit in enumerate(edits, 1):
+        find = edit["find"]
+        if not find.strip():
+            return html, f'Edit {number} has an empty "find".'
+        count = text.count(find)
+        if not count:  # models often get only the line breaks wrong
+            loose = re.compile(r"\s+".join(map(re.escape, find.split())))
+            matches = list(loose.finditer(text))
+            count = len(matches)
+            find = matches[0][0] if len({match[0] for match in matches}) == 1 else find
+        if not count or find not in text:
+            return html, f'The "find" of edit {number} is not in the file: {edit["find"][:80]}'
+        if count > 1 and not edit["every"]:
+            return html, f'The "find" of edit {number} occurs {count} times: {edit["find"][:80]}'
+        text = text.replace(find, edit["replace"])
+    if _sound(html) and not _sound(text):
+        return html, "The edits break the file: a tag is missing or something isn't allowed."
+    return poster.split_font_weights(text), ""
+
+
 def json_lines(path: Path) -> list[dict]:
     """The complete lines of a file that another process may be adding to."""
     try:
@@ -211,9 +251,10 @@ class Live:
 class Steered(Exception):
     """The client stopped a designer and asked for something else."""
 
-    def __init__(self, notes: list[str], version: int = 0) -> None:
+    def __init__(self, notes: list[str], version: int = 0, redraw: bool = True) -> None:
         super().__init__("; ".join(notes))
         self.notes = notes
+        self.redraw = redraw  # the wish needs a new plan, not just an edit
         self.version = version  # the draft the client was looking at
 
 
@@ -314,7 +355,7 @@ class Run:
         """Waits while this designer is stopped. Raises Steered if the client left a note."""
         if not who or not self._pending(who):
             return
-        notes, paused, told, version = [], False, False, 0
+        notes, paused, told, version, redraw = [], False, False, 0, False
         deadline = time.monotonic() + PAUSE_LIMIT
         while True:
             for line in self._unread(who, mark=True):
@@ -322,6 +363,7 @@ class Run:
                 if line["action"] == "say":
                     notes.append(line["text"])
                     version = line.get("version", 0)
+                    redraw = redraw or line.get("redraw", True)
             late = time.monotonic() > deadline
             if not paused or late:
                 break
@@ -332,7 +374,7 @@ class Run:
             time.sleep(0.3)
         if notes:
             self._notes.setdefault(who, []).extend(notes)
-            raise Steered(notes, version)
+            raise Steered(notes, version, redraw)
         if told:
             self.tell("resumed", who, late=late)
 
@@ -537,15 +579,18 @@ def revise(
         current=" + ".join(brief["styles"]),
         styles=style_catalog(STYLES),
     )
-    redraw = changed.pop("redraw")
+    fresh = changed.pop("redraw")
     brief = {"persona": brief["persona"], **changed}
     (folder / "brief.json").write_text(json.dumps(brief, indent=2, ensure_ascii=False) + "\n")
     tell_brief(run, folder.name, brief)
-    if redraw:
-        return brief, None
-    if version and (seen := folder / f"v{version}.html").exists():
-        return brief, seen
-    return brief, newest(folder)
+    return brief, None if fresh else seen(folder, version)
+
+
+def seen(folder: Path, version: int) -> Path | None:
+    """The draft the client was looking at, or else the newest one."""
+    if version and (path := folder / f"v{version}.html").exists():
+        return path
+    return newest(folder)
 
 
 def newest(folder: Path) -> Path | None:
@@ -553,19 +598,35 @@ def newest(folder: Path) -> Path | None:
 
 
 def build(
-    run: Run, brief: dict, folder: Path, notes: list[str] | None = None, version: int = 0
+    run: Run,
+    brief: dict,
+    folder: Path,
+    notes: list[str] | None = None,
+    version: int = 0,
+    redraw: bool = True,
 ) -> dict:
-    """Makes the poster. With notes, changes an existing one, starting from that version."""
-    notes, draft = notes or [], None
+    """Makes the poster. With notes, changes a finished one, starting from that version."""
+    notes, draft, finished = notes or [], None, bool(notes)
     while True:
         try:
+            done = None
             if notes:
-                brief, draft = revise(run, brief, folder, notes, version)
-            said, notes = notes, []
-            result, final = produce(run, brief, folder, draft, said)
+                base = None if redraw else seen(folder, version)
+                done = adjust(run, brief, folder, notes, base) if base else None
+                if done:
+                    brief, draft, notes = done[0], done[2], []
+                else:
+                    brief, draft = revise(run, brief, folder, notes, version)
+            # The client judges a wish. Our own review rarely improved one and took minutes.
+            if done and finished:
+                result, final = done[1:]
+            else:
+                said, notes = notes, []
+                result, final = produce(run, brief, folder, draft, said, review=not finished)
             run.heed(folder.name)
             break
         except Steered as steered:
+            redraw = bool(notes) and redraw or steered.redraw
             notes, version = notes + steered.notes, steered.version or version
     hang(folder, final.stem)
     return result
@@ -577,8 +638,152 @@ def hang(folder: Path, version: str) -> None:
         shutil.copyfile(folder / f"{version}{suffix}", folder / f"poster{suffix}")
 
 
+class Easel:
+    """Draws one poster and keeps every version of it."""
+
+    def __init__(self, run: Run, brief: dict, folder: Path) -> None:
+        self.run, self.brief, self.folder, self.name = run, brief, folder, folder.name
+        last = newest(folder)
+        self.count = int(last.stem[1:]) if last else 0
+        style = style_text(brief["styles"])
+        self.system = f"{(PROMPTS / 'builder.md').read_text()}\n# How you must draw it\n{style}\n"
+
+    def keep(self, html: str, **about) -> tuple[Path, poster.Render]:
+        self.count += 1
+        path = self.folder / f"v{self.count}.html"
+        path.write_text(html)
+        shot = poster.render(path, self.brief["text"])
+        issues = f", issues: {shot.issues}" if shot.issues else ""
+        self.run.log(f"{self.name}: v{self.count}{issues}")
+        self.run.tell("drafted", self.name, version=self.count, **about)
+        return path, shot
+
+    def draw(self, prompt: str, *images: Path, step: str = "draw", size: int = 0, **about):
+        """Asks for a whole file."""
+        reply = self.run.ask(
+            prompt,
+            llm.SONNET,
+            who=self.name,
+            step=step,
+            size=size,
+            system=self.system,
+            images=images,
+        ).text
+        html = html_from(reply)
+        if html is None:
+            raise llm.ModelError(f"no HTML in the builder's reply: {reply[:200]}")
+        return self.keep(html, **about)
+
+    def rework(
+        self, task: str, old: Path, *images: Path, about: dict | None = None, **values: str
+    ) -> tuple[Path, poster.Render] | None:
+        """Changes parts of a file. Nothing comes back if it can stay as it is."""
+        html, problem = old.read_text(), ""
+        values |= {"brief": brief_text(self.brief), "html": html}
+        for _ in range(2):
+            prompt = fill(task, answer=fill("edits", problem=problem), **values)
+            edits = self.run.ask(
+                prompt,
+                llm.SONNET,
+                who=self.name,
+                step="change",
+                system=self.system,
+                images=images,
+                schema=EDITS,
+            ).data["edits"]
+            if not edits:
+                return None
+            text, problem = apply_edits(html, edits)
+            if not problem:
+                return self.keep(text, **(about or {})) if text != html else None
+            self.run.log(f"{self.name}: edits don't fit. {problem}")
+            problem = f"\nYour last edits could not be used. {problem}"
+        whole = "Reply with the complete corrected file in one ```html block and nothing else."
+        return self.draw(
+            fill(task, answer=whole, **values),
+            *images,
+            step="change",
+            size=len(html.encode()),
+            **(about or {}),
+        )
+
+
+def adjust(
+    run: Run, brief: dict, folder: Path, notes: list[str], base: Path
+) -> tuple[dict, dict, Path] | None:
+    """Makes a small change directly in the file. Nothing comes back if it needs a new plan."""
+    about, character = card("personas", brief["persona"])
+    name, html, problem = folder.name, base.read_text(), ""
+    easel = Easel(run, brief, folder)
+    for _ in range(2):
+        prompt = fill(
+            "wish",
+            name=about["called"],
+            persona=character,
+            voice=voice(brief["persona"]),
+            request=run.wish(name),
+            brief=brief_text(brief),
+            notes=bullets(notes),
+            html=html,
+            answer=fill("edits", problem=problem),
+        )
+        data = run.ask(
+            prompt,
+            llm.SONNET,
+            who=name,
+            step="wish",
+            system=easel.system,
+            images=(base.with_suffix(".png"),),
+            schema=WISH,
+        ).data
+        text, problem = apply_edits(html, data["edits"])
+        if not problem and text == html:
+            problem = "They change nothing."
+        if not problem and sorted(data["text"]) != sorted(brief["text"]):
+            facts = fill("facts", request=run.wish(name), text=bullets(data["text"]))
+            wrong = run.ask(facts, llm.SONNET, who=name, step="facts", schema=PROBLEMS).data
+            problem = " ".join(wrong["problems"])
+        if not problem:
+            break
+        run.log(f"{name}: change not used. {problem}")
+        problem = f"\nYour last answer could not be used. {problem}"
+    else:
+        return None
+
+    asked = [f"The client asked for this: {note}" for note in notes]
+    brief = brief | {key: data[key] for key in ("text", "color")}
+    brief["on_purpose"] = [*brief["on_purpose"], *asked]
+    easel.brief = brief
+    path, shot = easel.keep(text, base=int(base.stem[1:]))
+    run.tell("reviewed", name, page=data["page"])
+    before = base.with_suffix(".png")
+    for _ in range(2):
+        better = easel.rework(
+            "glance", path, before, shot.png, notes=bullets(notes), issues=bullets(shot.issues)
+        )
+        if better and len(better[1].issues) <= len(shot.issues):
+            path, shot = better
+        if not better or not shot.issues:
+            break
+    (folder / "brief.json").write_text(json.dumps(brief, indent=2, ensure_ascii=False) + "\n")
+    result = {
+        "title": brief["title"],
+        "styles": brief["styles"],
+        "final": path.stem,
+        "versions": easel.count,
+        "issues": shot.issues,
+        "reviews": [],
+    }
+    return brief, result, path
+
+
 def produce(
-    run: Run, brief: dict, folder: Path, draft: Path | None, notes: list[str]
+    run: Run,
+    brief: dict,
+    folder: Path,
+    draft: Path | None,
+    notes: list[str],
+    review: bool = True,
 ) -> tuple[dict, Path]:
     """Draws and reviews one poster, starting from a draft if the client's notes allow it."""
     name, text = folder.name, brief_text(brief)
@@ -587,53 +792,27 @@ def produce(
     (folder / "brief.md").write_text(
         f"# {brief['title']}\n\n**Style:** {' + '.join(brief['styles'])}\n\n{text}\n"
     )
-    system = f"{(PROMPTS / 'builder.md').read_text()}\n# How you must draw it\n{style}\n"
-    last = newest(folder)
-    before = count = int(last.stem[1:]) if last else 0
-
-    def draw(
-        prompt: str, *images: Path, old: Path | None = None
-    ) -> tuple[Path, poster.Render] | None:
-        nonlocal count
-        step, size = ("change", old.stat().st_size) if old else ("draw", 0)
-        reply = run.ask(
-            prompt, llm.SONNET, who=name, step=step, size=size, system=system, images=images
-        ).text
-        html = html_from(reply)
-        if html is None:
-            if reply.strip().strip(".").upper() == "DONE":
-                return None
-            raise llm.ModelError(f"no HTML in the builder's reply: {reply[:200]}")
-        count += 1
-        path = folder / f"v{count}.html"
-        path.write_text(html)
-        shot = poster.render(path, brief["text"])
-        asked = {}
-        if notes and count == before + 1:  # the client's wish becomes a draft of its own
-            asked["base"] = int(draft.stem[1:]) if draft else 0
-        run.log(f"{name}: v{count}" + (f", issues: {shot.issues}" if shot.issues else ""))
-        run.tell("drafted", name, version=count, **asked)
-        return path, shot
+    easel = Easel(run, brief, folder)
+    # The client's wish becomes a draft of its own.
+    asked = {"base": int(draft.stem[1:]) if draft else 0} if notes else {}
 
     if draft:
-        fixes = fill("fix", brief=text, fixes=bullets(notes), html=draft.read_text())
-        path, shot = draw(fixes, draft.with_suffix(".png"), old=draft) or (
-            draft,
-            poster.render(draft, brief["text"]),
+        changed = notes and easel.rework(
+            "fix", draft, draft.with_suffix(".png"), about=asked, fixes=bullets(notes)
         )
+        path, shot = changed or (draft, poster.render(draft, brief["text"]))
     else:
-        path, shot = draw(f"# Brief\n{text}")
-    # A wish changes one thing in a finished poster, so it needs less checking than a new one.
+        path, shot = easel.draw(f"# Brief\n{text}", **asked)
+    # An adapted poster was judged before, so it needs less checking than a new one.
     rounds = min(run.fixes, 1) if draft else run.fixes
-    for _ in range(0 if draft else POLISH_ROUNDS):
-        prompt = fill("polish", brief=text, issues=bullets(shot.issues), html=path.read_text())
-        better = draw(prompt, shot.png, old=path)
+    for _ in range(int(not review) if draft else POLISH_ROUNDS):
+        better = easel.rework("polish", path, shot.png, issues=bullets(shot.issues))
         if better is None:
             break
         path, shot = better
 
     previous, reviews = None, []
-    for round_ in range(rounds + 1):
+    for round_ in range(rounds + 1 if review else 0):
         run.tell("reviewing", name)
         look = fill("stranger")
         stranger = run.ask(look, llm.SONNET, who=name, step="stranger", images=(shot.png,)).text
@@ -670,9 +849,7 @@ def produce(
         if round_ == rounds or (verdict["approve"] and not shot.issues):
             break
         fixes = bullets(shot.issues + verdict["fixes"])
-        changed = draw(
-            fill("fix", brief=text, fixes=fixes, html=path.read_text()), shot.png, old=path
-        )
+        changed = easel.rework("fix", path, shot.png, fixes=fixes)
         if changed is None:
             break
         previous, (path, shot) = (path, shot), changed
@@ -681,7 +858,7 @@ def produce(
         "title": brief["title"],
         "styles": brief["styles"],
         "final": path.stem,
-        "versions": count,
+        "versions": easel.count,
         "issues": shot.issues,
         "reviews": reviews,
     }
@@ -801,7 +978,8 @@ def change(out: Path, wish_id: str) -> bool:
             final = int(edited["final"][1:])
             # Someone who looked at the finished poster saw their own edits on it.
             version = final if wish.get("version", 0) in {0, wish.get("final")} else wish["version"]
-            result = build(run, json.loads(old), folder, [wish["text"]], version)
+            redraw = wish.get("redraw", True)
+            result = build(run, json.loads(old), folder, [wish["text"]], version, redraw)
             (folder / "result.json").write_text(
                 json.dumps(result, indent=2, ensure_ascii=False) + "\n"
             )
@@ -870,6 +1048,7 @@ def converse(out: Path, message_id: str) -> None:
         re=message_id,
         change=wanted,
         note=data["note"] if wanted else "",
+        redraw=data["redraw"],
     )
 
 

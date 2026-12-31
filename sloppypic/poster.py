@@ -186,7 +186,11 @@ def render(html_path: Path, wanted: Iterable[str]) -> Render:
             or t["y"] < -slack
             or t["y"] + t["h"] > HEIGHT + slack
         ):
-            issues.append(f'"{label}" runs off the edge of the poster')
+            left, right, top, bottom = t["x"], t["x"] + t["w"], t["y"], t["y"] + t["h"]
+            issues.append(
+                f'"{label}" runs off the edge of the poster. It spans {left:.0f} to {right:.0f} px '
+                f"across and {top:.0f} to {bottom:.0f} px down, on a {WIDTH} x {HEIGHT} px canvas"
+            )
         if t["size"] < MIN_FONT:
             issues.append(f'"{label}" is only {t["size"]:.0f} px, too small to read')
         ratio = _contrast(t, front, back)

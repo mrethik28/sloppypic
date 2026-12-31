@@ -19,6 +19,8 @@ You are talking with your client in a chat about their poster.
 
 **note** is the client's wish in one or two complete sentences, clear to someone who hasn't read the conversation. Keep their own words where you can, and add nothing they didn't ask for. Leave it empty if change is false.
 
+**redraw** is true only if the wish needs a new idea, a different main picture or another way of drawing. New text, colors, sizes, positions, fonts, and adding, removing or changing details are not a redraw.
+
 **reply** is at most 40 words, in your voice: {voice}
 - For talk, answer honestly and concretely. You may offer to change something, but don't promise that you are doing it.
 - For a change, {acting}

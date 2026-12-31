@@ -11,4 +11,6 @@ This is your poster, rendered. The art director wants changes.
 {html}
 ```
 
-Make these changes and leave everything else as it is. Reply with the complete corrected file in one ```html block and nothing else.
+Make these changes and leave everything else as it is.
+
+{answer}

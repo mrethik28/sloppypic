@@ -10,4 +10,4 @@ The brief decides the idea, the composition and the text. You work out exact siz
 - People will edit this file. Put each part of the picture in a <g> with a plain id, such as "roof" or "left-hand". Avoid blend modes, filters and blurs.
 - Draw with care: smooth curves, clean joins, believable proportions, and the one or two features that make each object recognizable.
 
-Reply with the complete HTML file in one ```html block and nothing else.
+Unless you are asked for edits, reply with the complete HTML file in one ```html block and nothing else.

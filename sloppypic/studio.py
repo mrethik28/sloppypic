@@ -204,7 +204,7 @@ def _now(state: dict[str, Any]) -> dict[str, Any]:
     if step in {"idea", "revise"}:
         pages = partial_json(text).get("notebook") or []
         now["pages"] = [page for page in map(_page, pages) if page]
-    elif step == "review":
+    elif step in {"review", "wish"}:
         page = _page(partial_json(text).get("page"))
         now["pages"] = [page] if page else []
     elif step == "draw":

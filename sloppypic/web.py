@@ -421,7 +421,12 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         return [sys.executable, "-m", "sloppypic.cli", *words]
 
     def pass_on(
-        row: Any, user: Any, personas: list[str], text: str, seen: int = 0, final: int = 0
+        row: Any,
+        user: Any,
+        personas: list[str],
+        wish: dict[str, Any],
+        seen: int = 0,
+        final: int = 0,
     ) -> None:
         """Gives a wish to designers: at once if they are working, or else as a new job."""
         from .pipeline import STEERING, TEAM, record
@@ -444,8 +449,13 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         ]
 
         def leave(names: list[str], action: str) -> str:
-            line = {"id": uuid.uuid4().hex, "personas": names, "action": action, "text": text}
-            line |= {"version": seen, "final": final}
+            line = {
+                "id": uuid.uuid4().hex,
+                "personas": names,
+                "action": action,
+                "text": wish["note"],
+            }
+            line |= {"version": seen, "final": final, "redraw": wish["redraw"]}
             with (run_dir / STEERING).open("a") as file:
                 file.write(json.dumps(line, ensure_ascii=False) + "\n")
             return line["id"]
@@ -716,7 +726,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                 chat(run_dir, STUDIO, "I could not answer just now. Please try again.", to=data.to)
             elif answer["change"] and data.to:
                 try:
-                    pass_on(row, user, [data.to], answer["note"], data.about, final)
+                    pass_on(row, user, [data.to], answer, data.about, final)
                 except (JobLimit, ValueError) as error:
                     chat(run_dir, STUDIO, getattr(error, "detail", str(error)), to=data.to)
 
@@ -743,10 +753,10 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         team = [member["id"] for member in said["team"]]
         if not set(data.personas) <= set(team or [TEAM]):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "This designer is not on the team.")
-        note = next(line["note"] for line in json_lines(run_dir / CHAT) if line["id"] == line_id)
+        wish = next(line for line in json_lines(run_dir / CHAT) if line["id"] == line_id)
         if data.personas:
             try:
-                pass_on(row, user, data.personas, note)
+                pass_on(row, user, data.personas, wish)
             except ValueError as error:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
         names = {person["id"]: person["name"] for person in designers()}

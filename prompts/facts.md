@@ -2,7 +2,7 @@ Compare the text of a poster with what the client asked for.
 
 # Request
 {request}
-
+{pictures}
 # Poster text
 {text}
 

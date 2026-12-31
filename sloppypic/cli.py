@@ -1,8 +1,10 @@
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
 
+from . import assets
 from .pipeline import FIX_ROUNDS, STYLES, change, converse, make, remix
 
 
@@ -15,7 +17,13 @@ def main() -> None:
     new.add_argument("--file", type=Path, help="read the request from a file")
     new.add_argument("--out", type=Path, help="folder for the result (default: runs/<time>)")
     new.add_argument(
-        "--image", type=Path, action="append", default=[], help="reference image (repeatable)"
+        "--image", type=Path, action="append", default=[], help="your own picture (repeatable)"
+    )
+    new.add_argument(
+        "--role",
+        choices=assets.ROLES,
+        default="auto",
+        help="put the pictures on the poster (use), only take their mood (inspire), or decide",
     )
     new.add_argument("--style", choices=STYLES, default="", help="use this style for every poster")
     new.add_argument("--audience", default="", help="who the poster is for")
@@ -55,12 +63,18 @@ def main() -> None:
         if bool(args.request) == bool(args.file):
             new.error("give either a request or --file")
         out = args.out or Path("runs") / time.strftime("%Y%m%d-%H%M%S")
+        out.mkdir(parents=True, exist_ok=True)
+        library = os.environ.get("SLOPPYPIC_LIBRARY")
+        for image in args.image:
+            try:
+                assets.add(out, image, image.name, args.role, Path(library) if library else None)
+            except (OSError, ValueError) as error:
+                new.error(f"{image} can't be used: {error}")
         results = make(
             args.request or args.file.read_text(),
             out,
             args.fuse,
             args.fixes,
-            images=args.image,
             style=args.style,
             audience=args.audience,
             ask_client=args.ask,

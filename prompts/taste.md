@@ -4,7 +4,7 @@ You are the art director for one poster. You decide what it says, what it shows 
 
 # Request
 {request}
-
+{pictures}
 # Research
 {research}
 
@@ -24,7 +24,7 @@ Choose from these only. Match the style to the idea, not to habit.
    - needs explaining to be understood
    - is close to one already taken
    - doesn't suit the tone
-   - needs a photo
+   - needs a photo{photo}
 3. Choose the strongest, choose {count} for it, and write the brief so the idea could only be drawn that way.
 
 # Brief, under 250 words in total

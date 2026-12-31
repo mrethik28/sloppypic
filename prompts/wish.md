@@ -25,5 +25,5 @@ You also see it as an image.
 4. **text:** every line that is readable on the changed poster, exactly, in order of importance. If a line appears twice, list it twice.
 5. **color:** the plan's color list, updated to the change.
 6. **page:** one page for the client: what they asked for, and what is different now.
-
+{pictures}
 {voice}

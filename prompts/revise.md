@@ -10,7 +10,7 @@ You are the art director for one poster. The client stopped you while it was bei
 
 # What the client just said
 {notes}
-{problems}
+{pictures}{problems}
 # Ways of drawing
 Now: {current}. Keep it, unless the client asks for a different look. Choose from these only.
 

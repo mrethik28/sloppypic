@@ -57,7 +57,7 @@ def fake_studio(monkeypatch, broken=""):
     def render(path, text):
         for suffix in (".png", ".pdf"):
             path.with_suffix(suffix).write_bytes(b"x")
-        return SimpleNamespace(png=path.with_suffix(".png"), issues=[])
+        return SimpleNamespace(png=path.with_suffix(".png"), issues=[], pictures=[])
 
     monkeypatch.setattr(llm, "ask", ask)
     monkeypatch.setattr(poster, "render", render)
@@ -218,6 +218,7 @@ def test_report_before_and_during_a_write(tmp_path):
         "questions": [],
         "details": "",
         "chat": [],
+        "assets": [],
     }
     assert studio.report(tmp_path) == empty
     (tmp_path / pipeline.EVENTS).write_text(

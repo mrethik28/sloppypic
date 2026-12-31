@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
+from . import assets
 from . import poster as poster_renderer
 from .auth import connect, csrf_token, require_user, validate_csrf
 from .touchup import designer_name, persona_of
@@ -38,6 +39,7 @@ _VOID_TAGS = {
     "col",
     "embed",
     "hr",
+    "img",
     "input",
     "link",
     "meta",
@@ -57,14 +59,13 @@ _BLOCKED_TAGS = {
     "frame",
     "frameset",
     "iframe",
-    "image",
-    "img",
     "object",
     "script",
     "template",
     "video",
 }
 _URL_ATTRIBUTES = {"action", "formaction", "href", "poster", "src", "srcset", "xlink:href"}
+_IMAGE_TAGS = {"image", "img"}
 _FONT_CSS_HOST = "fonts.googleapis.com"
 _FONT_FILE_HOST = "fonts.gstatic.com"
 
@@ -85,8 +86,9 @@ _asking: set[int] = set()  # people whose designer is working right now
 class _PosterInspector(HTMLParser):
     """Validate active content without rewriting the markup being saved."""
 
-    def __init__(self) -> None:
+    def __init__(self, run_dir: Path | None = None) -> None:
         super().__init__(convert_charrefs=True)
+        self.run_dir = run_dir
         self.stack: list[str] = []
         self.html_tags = 0
         self.body_tags = 0
@@ -108,8 +110,32 @@ class _PosterInspector(HTMLParser):
                 continue
             raise ValueError("CSS may only reference local fragments and Google font files")
 
+    def _check_image(self, tag: str, attrs: list[tuple[str, str | None]]) -> set[str]:
+        """Accept only a picture of the client. Returns the names of its checked links."""
+        attributes = dict(attrs)
+        if len(attributes) != len(attrs):  # a browser uses the first one, a dict the last one
+            raise ValueError("an image has the same attribute twice")
+        asset_id = attributes.get("data-asset") or ""
+        if not assets.ID.fullmatch(asset_id):
+            raise ValueError("only the client's own images are allowed")
+        if self.run_dir:
+            assets.folder_of(self.run_dir, asset_id)
+        try:
+            edit = json.loads(attributes.get("data-edit") or "{}")
+        except ValueError:
+            raise ValueError("the edit of an image is not valid JSON") from None
+        assets.clean_edit(edit)
+        links = {"src"} if tag == "img" else {"href", "xlink:href"}
+        folder = f"../{assets.FOLDER}/{asset_id}/"
+        for name in links & set(attributes):
+            link = attributes[name] or ""
+            if not link.startswith(folder) or not assets.FILE.fullmatch(link.removeprefix(folder)):
+                raise ValueError("an image may only show a file of its own asset")
+        return links
+
     def _check_attributes(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
+        checked = self._check_image(tag, attrs) if tag in _IMAGE_TAGS else set()
         for name, value in attrs:
             name = name.lower()
             value = value or ""
@@ -118,7 +144,7 @@ class _PosterInspector(HTMLParser):
             if name == "style":
                 self.styles.append(value)
                 self._check_css(value)
-            if name in _URL_ATTRIBUTES:
+            if name in _URL_ATTRIBUTES and name not in checked:
                 if tag == "link" and name == "href":
                     continue
                 if not value.startswith("#") or re.search(r"[\x00-\x20]", value):
@@ -173,9 +199,11 @@ class _PosterInspector(HTMLParser):
             self.text_characters += len(data.strip())
 
 
-def validate_poster_html(html: str) -> None:
-    """Reject active content and documents that are not a 1080 by 1350 poster."""
-    inspector = _PosterInspector()
+def validate_poster_html(html: str, run_dir: Path | None = None) -> None:
+    """Reject active content and documents that are not a 1080 by 1350 poster.
+
+    With the folder of the run, its images must also exist."""
+    inspector = _PosterInspector(run_dir)
     try:
         inspector.feed(html)
         inspector.close()
@@ -192,9 +220,9 @@ def validate_poster_html(html: str) -> None:
         raise ValueError("the poster has no visible content")
 
 
-def validate_part(markup: str) -> None:
+def validate_part(markup: str, run_dir: Path | None = None) -> None:
     """Accept one balanced element without active content, to replace a part of a poster."""
-    inspector = _PosterInspector()
+    inspector = _PosterInspector(run_dir)
     roots = []
 
     class Roots(HTMLParser):
@@ -219,6 +247,15 @@ def validate_part(markup: str) -> None:
         raise ValueError("tags are not balanced")
     if len(roots) != 1 or roots[0] in {"html", "head", "body", "link", "meta", "style"}:
         raise ValueError("expected exactly one element")
+
+
+def _checked(html: str, run_dir: Path) -> str:
+    """The poster with the pictures its edits describe, or ValueError if it can't be used."""
+    validate_poster_html(html, run_dir)
+    html, problems = assets.place(html, run_dir)
+    if problems:
+        raise ValueError(". ".join(problems))
+    return html
 
 
 def _brief(path: Path) -> dict:
@@ -272,6 +309,7 @@ def edit_page(request: Request, project_id: str, poster: str) -> HTMLResponse:
         name="editor.html",
         context={
             "project_id": project_id,
+            "project_api": f"/api/projects/{project_id}",
             "title": _brief(path).get("title") or poster.replace("-", " ").capitalize(),
             "designer": designer_name(poster),
             "persona": persona_of(poster),
@@ -306,7 +344,7 @@ def save_poster(
     path = _owned_poster(request, project_id, poster)
     validate_csrf(request, x_csrf_token)
     try:
-        validate_poster_html(payload.html)
+        html = _checked(payload.html, path.parent.parent)
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -319,7 +357,7 @@ def save_poster(
     backup.write_text(previous, encoding="utf-8")
     temporary = path.with_name(f".poster.{timestamp}.tmp")
     try:
-        temporary.write_text(payload.html, encoding="utf-8")
+        temporary.write_text(html, encoding="utf-8")
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -376,8 +414,9 @@ async def ask_designer(
     path = _owned_poster(request, project_id, poster)
     validate_csrf(request, x_csrf_token)
     user = require_user(request)
+    run_dir = path.parent.parent
     try:
-        validate_poster_html(payload.html)
+        html = await run_in_threadpool(_checked, payload.html, run_dir)
         environment = os.environ | user.model_environment()
     except ValueError as error:
         raise HTTPException(
@@ -390,16 +429,20 @@ async def ask_designer(
     _asking.add(user.id)
     try:
         with tempfile.TemporaryDirectory() as folder:
-            page = Path(folder) / "poster.html"
-            page.write_text(payload.html, encoding="utf-8")
+            page = Path(folder) / poster / "poster.html"
+            page.parent.mkdir()
+            page.write_text(html, encoding="utf-8")
+            # The poster finds its pictures in ../assets, also in this folder.
+            (Path(folder) / assets.FOLDER).symlink_to(run_dir.resolve() / assets.FOLDER)
             shown = await run_in_threadpool(poster_renderer.render, page, [])
             task = {
                 "poster": poster,
-                "html": payload.html,
+                "html": html,
                 "note": payload.note,
                 "count": payload.parts,
                 "idea": _brief(path).get("idea", ""),
                 "picture": str(shown.png),
+                "run_dir": str(run_dir),
             }
             return await _touch_up(request, task, environment)
     finally:

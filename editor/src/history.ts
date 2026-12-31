@@ -19,6 +19,7 @@ export class History {
   private edits: Edit[] = [];
   private position = 0;
   private saved: Edit | null = null;
+  private sealed: Edit | null = null;
 
   constructor(root: Node) {
     this.observer = new MutationObserver((records) => this.records.push(...records));
@@ -36,12 +37,19 @@ export class History {
   get canRedo(): boolean { return this.position < this.edits.length; }
   get dirty(): boolean { return this.current !== this.saved; }
   get current(): Edit | null { return this.edits[this.position - 1] ?? null; }
+  /** Later changes may not join the edit that is being saved. */
+  seal(): void { this.sealed = this.current; }
   markSaved(edit: Edit | null): void { this.saved = edit; }
 
-  /** Turn everything that changed since the last commit into one edit. */
-  commit(label: string, selectedBefore: Element[], selectedAfter: Element[]): boolean {
+  /** Turn everything that changed since the last commit into one edit, or add it to `into`. */
+  commit(label: string, selectedBefore: Element[], selectedAfter: Element[], into: Edit | null = null): boolean {
     const steps = this.takeSteps();
     if (!steps.length) return false;
+    if (into && into === this.current && into !== this.sealed && !this.canRedo) {
+      into.steps.push(...steps);
+      into.selectedAfter = selectedAfter;
+      return true;
+    }
     this.edits.length = this.position;
     this.edits.push({ label, steps, selectedBefore, selectedAfter });
     this.position += 1;

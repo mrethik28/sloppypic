@@ -26,7 +26,7 @@
         {% for value, choice in choices.items() %}
         <label class="choice">
           <input type="radio" name="model" value="{{ value }}" {% if user.model == value %}checked{% endif %} required>
-          <span>{{ choice.label }}</span>
+          <span>{{ choice.label | replace(' subscription', '') if byok_only else choice.label }}</span>
         </label>
         {% endfor %}
       </fieldset>
@@ -67,6 +67,14 @@
       {% endif %}
       <button type="submit">Save model access</button>
     </form>
+    {% if google_enabled %}
+    {% if user.google_linked %}
+    <p class="hint">Google sign-in is connected.</p>
+    {% else %}
+    <a class="google-button" href="/auth/google">Connect Google</a>
+    <p class="hint">Use the Google account for {{ user.email }}.</p>
+    {% endif %}
+    {% endif %}
     <div class="settings-footer">
       <a href="/">Back to SloppyPic</a>
       <form method="post" action="/logout">

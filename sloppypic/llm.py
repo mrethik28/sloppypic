@@ -53,6 +53,10 @@ def ask(
     schema: dict | None = None,
     web: bool = False,
 ) -> Reply:
+    if BACKEND == "api":
+        from .llm_api import ask_api
+
+        return ask_api(prompt, model, system, images, schema, web)
     if BACKEND == "omp":
         return ask_omp(prompt, model, system, images, schema, web)
     if BACKEND != "claude":

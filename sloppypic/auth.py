@@ -61,6 +61,10 @@ MODEL_CHOICES = {
 }
 
 
+# OpenCode Go allows coding agents only, so its keys cannot run poster jobs directly.
+API_KEY_MODELS = ("claude", "codex")
+
+
 @dataclass(frozen=True)
 class User:
     id: int
@@ -69,6 +73,7 @@ class User:
     model: str = "claude"
     auth_method: str = "subscription"
     _encrypted_api_key: str = field(default="", repr=False, compare=False)
+    google_linked: bool = False
 
     @property
     def has_api_key(self) -> bool:
@@ -78,9 +83,12 @@ class User:
         """Return the isolated environment for one pipeline subprocess."""
         environment = dict(MODEL_CHOICES[self.model]["environment"])
         if self.auth_method == "api_key":
+            if self.model not in API_KEY_MODELS:
+                raise ValueError("This model does not support API keys")
             if not self._encrypted_api_key:
                 raise ValueError("No API key is saved for this account")
             environment["SLOPPYPIC_API_KEY"] = _decrypt_api_key(self._encrypted_api_key)
+            environment["SLOPPYPIC_BACKEND"] = "api"
         elif byok_only():
             raise ValueError("This deployment requires your own API key")
         return environment
@@ -268,6 +276,7 @@ def _user_from_row(row: sqlite3.Row) -> User:
         model=row["model"],
         auth_method=row["auth_method"],
         _encrypted_api_key=row["encrypted_api_key"],
+        google_linked=bool(row["google_sub"]),
     )
 
 
@@ -333,6 +342,11 @@ def _render(name: str, request: Request, status_code: int = 200, **context: obje
             "csrf_token": csrf_token(request),
             "google_enabled": google_enabled(),
             "byok_only": byok_only(),
+            "choices": {
+                name: choice
+                for name, choice in MODEL_CHOICES.items()
+                if name in API_KEY_MODELS or not byok_only()
+            },
             **context,
         },
         status_code=status_code,
@@ -393,10 +407,15 @@ def register(
 
 
 @router.get("/login")
-def login_page(request: Request):
+def login_page(request: Request, google: str = ""):
     if get_current_user(request):
         return RedirectResponse("/settings", status_code=status.HTTP_303_SEE_OTHER)
-    return _render("login.html", request)
+    error = {
+        "failed": "Google sign-in did not finish. Please try again.",
+        "exists": "This email already has a password account. Sign in with the password, "
+        "then connect Google in Settings.",
+    }.get(google, "")
+    return _render("login.html", request, error=error)
 
 
 @router.post("/login")
@@ -464,8 +483,9 @@ def google_sign_in(request: Request):
 
 @router.get("/auth/google/callback", include_in_schema=False)
 def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
-    response = RedirectResponse("/login", status_code=status.HTTP_303_SEE_OTHER)
+    response = RedirectResponse("/login?google=failed", status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie(_GOOGLE_COOKIE, path="/auth/google")
+    current = get_current_user(request)
     try:
         transaction = _serializer("google-oauth").loads(
             request.cookies.get(_GOOGLE_COOKIE, ""), max_age=_GOOGLE_MAX_AGE
@@ -491,21 +511,30 @@ def google_callback(request: Request, code: str = "", state: str = "", error: st
             row = connection.execute(
                 "SELECT * FROM users WHERE google_sub = ?", (subject,)
             ).fetchone()
+            existing = None
             if row is None:
-                row = connection.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-            if row is None:
+                existing = connection.execute(
+                    "SELECT * FROM users WHERE email = ?", (email,)
+                ).fetchone()
+            if row is not None:
+                user_id = row["id"]
+            elif existing is None:
                 cursor = connection.execute(
                     "INSERT INTO users (email, display_name, password_hash, google_sub) "
                     "VALUES (?, ?, '', ?)",
                     (email, name, subject),
                 )
                 user_id = cursor.lastrowid
-            else:
-                user_id = row["id"]
+            elif current and current.id == existing["id"] and not existing["google_sub"]:
+                user_id = existing["id"]
                 connection.execute(
-                    "UPDATE users SET google_sub = ?, email = ? WHERE id = ?",
-                    (subject, email, user_id),
+                    "UPDATE users SET google_sub = ? WHERE id = ?", (subject, user_id)
                 )
+            else:
+                # Registration does not verify emails. Linking here would let whoever
+                # registered this address first keep password access to the owner's account.
+                response.headers["location"] = "/login?google=exists"
+                return response
     except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
         return response
     except (httpx.HTTPError, jwt.PyJWTError, sqlite3.Error):
@@ -528,7 +557,7 @@ def logout(request: Request, csrf: str = Form(...)):
 @router.get("/settings")
 def settings_page(request: Request):
     user = require_user(request)
-    return _render("settings.html", request, user=user, choices=MODEL_CHOICES)
+    return _render("settings.html", request, user=user)
 
 
 @router.post("/settings")
@@ -551,6 +580,14 @@ def update_settings(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This deployment requires your own API key",
         )
+    if auth_method == "api_key" and model not in API_KEY_MODELS:
+        return _render(
+            "settings.html",
+            request,
+            user=user,
+            error="OpenCode does not support API keys here. Select Claude or Codex.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
     encrypted_api_key = user._encrypted_api_key
     if clear_api_key:
         encrypted_api_key = ""
@@ -565,7 +602,6 @@ def update_settings(
             "settings.html",
             request,
             user=user,
-            choices=MODEL_CHOICES,
             error="Enter an API key before selecting API-key access.",
             status_code=status.HTTP_400_BAD_REQUEST,
         )
@@ -579,6 +615,5 @@ def update_settings(
         "settings.html",
         request,
         user=_user_from_row(row),
-        choices=MODEL_CHOICES,
         saved=True,
     )

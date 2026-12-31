@@ -39,6 +39,21 @@ Create a Web OAuth client in Google Cloud Console and register this callback:
 https://YOUR_DOMAIN/auth/google/callback
 ```
 
-Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server environment. Google sign-in uses Authorization Code with PKCE, signed one-time state, nonce and verified ID tokens. A verified Google email can link to an existing email/password account.
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server environment. Google sign-in uses Authorization Code with PKCE, signed one-time state, nonce and verified ID tokens. To add Google to an existing password account, sign in with the password and select **Connect Google** in Settings. Google sign-in does not link accounts automatically, because registration does not verify email addresses.
 
 For a hosted bring-your-own-key deployment, set `SLOPPYPIC_BYOK_ONLY=1`. This removes subscription access and prevents jobs from using subscriptions installed on the server.
+
+API-key jobs call the Anthropic or OpenAI API directly and need no CLI. OpenCode Go permits coding agents only, so OpenCode is available through a local OMP login but not with an API key.
+
+## Deployment
+
+The server needs Docker, a domain that points to it, and open ports 80 and 443. The image runs on Arm64 and x86-64.
+
+```bash
+cp .env.example .env    # then fill in the values
+docker compose up -d --build
+```
+
+Caddy gets the HTTPS certificate. Accounts, posters and uploads are in the `data` volume. Back up that volume and `SLOPPYPIC_SECRET_KEY` together: saved API keys cannot be read without the key.
+
+Run one application process only. The job limits are held in memory.

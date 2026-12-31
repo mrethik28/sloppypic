@@ -314,6 +314,61 @@ def test_drafts_and_finished_posters_show_while_the_job_runs(client_factory):
     wait_for(client, project_id, "complete")
 
 
+def test_steering_reaches_the_run_folder_and_is_validated(client_factory):
+    ready, finish = threading.Event(), threading.Event()
+    folders = []
+
+    def runner(command, **kwargs):
+        run_dir = Path(command[command.index("--out") + 1])
+        folders.append(run_dir)
+        events = [
+            {
+                "kind": "researched",
+                "persona": "",
+                "cliches": [],
+                "personas": [{"name": n, "reason": "x"} for n in ("reducer", "storyteller")],
+            },
+            {"kind": "thinking", "persona": "reducer"},
+            {"kind": "finished", "persona": "storyteller"},
+        ]
+        (run_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+        ready.set()
+        assert finish.wait(3)
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    project_id = post(client).json()["id"]
+    assert ready.wait(1)
+
+    def steer(user_id=1, csrf="test-token", **body):
+        return client.post(
+            f"/api/projects/{project_id}/steer",
+            json={"persona": "reducer", "action": "say", "text": "Add a cat", **body},
+            headers={"X-User-Id": str(user_id), "X-CSRF-Token": csrf},
+        ).status_code
+
+    assert steer(action="pause", text="") == 202
+    assert steer(text="Add a cat\nand a dog") == 202
+    assert steer(persona="team") == 202
+    assert steer(text="  ") == 400
+    assert steer(text="x" * 2001) == 422
+    assert steer(action="delete") == 422
+    assert steer(persona="storyteller") == 409
+    assert steer(persona="../reducer") == 409
+    assert steer(user_id=2) == 404
+    assert steer(csrf="wrong") == 403
+    lines = [json.loads(x) for x in (folders[0] / "steering.jsonl").read_text().splitlines()]
+    assert [(x["persona"], x["action"]) for x in lines] == [
+        ("reducer", "pause"),
+        ("reducer", "say"),
+        ("team", "say"),
+    ]
+    assert lines[1]["text"] == "Add a cat\nand a dog"
+    finish.set()
+    wait_for(client, project_id, "complete")
+    assert steer() == 409
+
+
 def test_references_are_shown_to_their_owner_only(client_factory):
     def runner(command, **kwargs):
         run_dir = Path(command[command.index("--out") + 1])

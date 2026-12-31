@@ -1,11 +1,10 @@
 """What the designers say while they work. Every line comes from the pipeline's own output."""
 
-import json
 import re
 from pathlib import Path
 from typing import Any
 
-from .pipeline import EVENTS, PERSONAS, card
+from .pipeline import EVENTS, PERSONAS, TEAM, card, json_lines
 
 STAGES = {
     "thinking": "idea",
@@ -29,20 +28,6 @@ def designers() -> list[dict[str, str]]:
     return people
 
 
-def read_events(run_dir: Path) -> list[dict[str, Any]]:
-    try:
-        lines = (run_dir / EVENTS).read_text().splitlines()
-    except FileNotFoundError:
-        return []
-    events = []
-    for line in lines:
-        try:
-            events.append(json.loads(line))
-        except json.JSONDecodeError:  # the pipeline may be in the middle of writing the last line
-            break
-    return events
-
-
 def _short(text: str) -> str:
     return re.split(r"(?<=[.!?])\s", text.strip(), maxsplit=1)[0]
 
@@ -54,6 +39,8 @@ def _color(entry: str) -> dict[str, str] | None:
 
 def _says(event: dict[str, Any]) -> list[dict[str, Any]]:
     kind = event["kind"]
+    if kind == "researching" and event.get("again"):
+        return [{"who": "studio", "text": "The designers start the research again with your note."}]
     if kind == "researching":
         return [{"who": p["id"], "text": f"I always ask: {p['asks']}"} for p in designers()]
     if kind == "researched":
@@ -66,6 +53,24 @@ def _says(event: dict[str, Any]) -> list[dict[str, Any]]:
         ]
         return lines
     who = event["persona"]
+    if who == TEAM:
+        text = {
+            "paused": "The designers stopped. What should they know?",
+            "resumed": "The designers carried on with the research.",
+        }.get(kind)
+        return [{"who": "studio", "text": text, "now": True}] if text else []
+    if kind == "paused":
+        return [{"who": who, "text": "I stopped. What should I do differently?", "now": True}]
+    if kind == "resumed":
+        waited = "I did not hear from you, so I carried on." if event["late"] else "I carried on."
+        return [{"who": who, "text": waited}]
+    if kind == "steered":
+        return [{"who": who, "text": "Understood. I will work that in."}]
+    if kind == "briefed" and event["revised"]:
+        return [
+            {"who": who, "text": "What I changed for you:", "items": event["considered"][:4]},
+            {"who": who, "title": event["title"], "text": event["idea"]},
+        ]
     if kind == "briefed":
         dropped = [idea for idea in event["considered"] if "chosen" not in idea.lower()][:3]
         colors = [color for color in map(_color, event["color"]) if color]
@@ -97,16 +102,24 @@ def report(run_dir: Path) -> dict[str, Any]:
     """The conversation so far, and where each chosen designer is."""
     messages: list[dict[str, Any]] = []
     team: dict[str, dict[str, Any]] = {}
-    for event in read_events(run_dir):
+    paused = False
+    heard = set()
+    for event in json_lines(run_dir / EVENTS):
+        if event["kind"] == "steered" and event["id"] not in heard:
+            heard.add(event["id"])  # a note to everyone reaches three designers but was said once
+            messages.append({"who": "you", "text": event["text"], "to": event["to"]})
         messages += _says(event)
+        if event.get("persona") == TEAM:
+            paused = event["kind"] == "paused"
         if event["kind"] == "researched":
             team = {p["name"]: {"id": p["name"], "stage": "waiting"} for p in event["personas"]}
         member = team.get(event.get("persona", ""))
         if member is None:
             continue
         member["stage"] = STAGES.get(event["kind"], member["stage"])
+        member["paused"] = event["kind"] == "paused"
         if event["kind"] == "briefed":
             member.update(title=event["title"], styles=event["styles"])
         if "version" in event:
             member["draft"] = event["version"]
-    return {"messages": messages, "team": list(team.values())}
+    return {"messages": messages, "team": list(team.values()), "paused": paused}

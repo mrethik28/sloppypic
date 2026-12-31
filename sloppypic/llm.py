@@ -3,9 +3,13 @@
 import base64
 import json
 import os
+import signal
 import subprocess
 import tempfile
 import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +35,14 @@ def process_environment(model: str) -> dict[str, str]:
     return env
 
 
+TIMEOUT = 900
+IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+Stop = Callable[[], bool]
 _slots = threading.Semaphore(4)
 
 
@@ -45,6 +57,56 @@ class ModelError(RuntimeError):
     pass
 
 
+class Stopped(Exception):
+    """The caller's stop() became true while the model was working."""
+
+
+@contextmanager
+def _slot(stop: Stop | None) -> Iterator[None]:
+    while not _slots.acquire(timeout=0.5):
+        if stop and stop():
+            raise Stopped
+    try:
+        yield
+    finally:
+        _slots.release()
+
+
+def _execute(
+    command: list[str], stop: Stop | None, cwd: str, env: dict[str, str], text: str | None = None
+) -> subprocess.CompletedProcess:
+    """Runs a CLI and ends it, with everything it started, when stop() becomes true."""
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=cwd,
+        env=env,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + TIMEOUT
+    try:
+        while True:
+            try:
+                out, err = process.communicate(text, timeout=0.5)
+                return subprocess.CompletedProcess(command, process.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                text = None  # already handed over
+            if stop and stop():
+                raise Stopped
+            if time.monotonic() > deadline:
+                raise ModelError(f"{command[0]}: no reply in {TIMEOUT} seconds")
+    except BaseException:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise
+
+
 def ask(
     prompt: str,
     model: str,
@@ -52,13 +114,14 @@ def ask(
     images: tuple[Path, ...] = (),
     schema: dict | None = None,
     web: bool = False,
+    stop: Stop | None = None,
 ) -> Reply:
     if BACKEND == "api":
         from .llm_api import ask_api
 
-        return ask_api(prompt, model, system, images, schema, web)
+        return ask_api(prompt, model, system, images, schema, web, stop)
     if BACKEND == "omp":
-        return ask_omp(prompt, model, system, images, schema, web)
+        return ask_omp(prompt, model, system, images, schema, web, stop)
     if BACKEND != "claude":
         raise ModelError(f"Unknown SLOPPYPIC_BACKEND: {BACKEND}")
     content = [
@@ -66,7 +129,7 @@ def ask(
             "type": "image",
             "source": {
                 "type": "base64",
-                "media_type": "image/png",
+                "media_type": IMAGE_TYPES[image.suffix.lower()],
                 "data": base64.b64encode(image.read_bytes()).decode(),
             },
         }
@@ -86,17 +149,9 @@ def ask(
     if schema:
         command += ["--json-schema", json.dumps(schema)]
 
-    with _slots, tempfile.TemporaryDirectory() as empty:
-        done = subprocess.run(
-            command,
-            check=False,
-            input=json.dumps(message) + "\n",
-            capture_output=True,
-            text=True,
-            cwd=empty,
-            timeout=900,
-            env=process_environment(model),
-        )
+    with _slot(stop), tempfile.TemporaryDirectory() as empty:
+        line = json.dumps(message) + "\n"
+        done = _execute(command, stop, empty, process_environment(model), line)
     events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if result is None or result.get("is_error"):
@@ -115,6 +170,7 @@ def ask_omp(
     images: tuple[Path, ...],
     schema: dict | None,
     web: bool,
+    stop: Stop | None = None,
 ) -> Reply:
     """OMP needs a direct prompt; piped stdin can stall in its headless startup."""
     command = [
@@ -140,17 +196,8 @@ def ask_omp(
             schema_path = Path(empty) / "schema.json"
             schema_path.write_text(json.dumps(schema))
             command += ["--output-schema", str(schema_path)]
-        with _slots:
-            done = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                stdin=subprocess.DEVNULL,
-                cwd=empty,
-                timeout=900,
-                env=process_environment(model),
-            )
+        with _slot(stop):
+            done = _execute(command, stop, empty, process_environment(model))
     events = []
     for line in done.stdout.splitlines():
         try:

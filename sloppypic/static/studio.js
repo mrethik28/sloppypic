@@ -28,6 +28,18 @@
   let shown = 0;
   let first = true;
   let revealing = false;
+  let timer = 0;
+
+  // Steering controls
+  const csrf = document.querySelector('meta[name="csrf-token"]').content;
+  const steer = $("steer");
+  const note = $("note");
+  const target = $("target");
+  const pause = $("pause");
+  const steerError = $("steer-error");
+  const asked = new Map(); // designers told to stop or go, until the pipeline confirms it
+
+  const isRunning = () => ["queued", "running"].includes(project.status);
 
   function make(tag, className, text) {
     const element = document.createElement(tag);
@@ -39,6 +51,12 @@
   // Conversation
 
   function bubble(line) {
+    if (line.who === "you") {
+      const box = make("div", "bubble you");
+      const to = crew.get(line.to)?.name || "everyone";
+      box.append(make("small", "", `To ${to}`), make("p", "", line.text));
+      return box;
+    }
     const person = crew.get(line.who);
     const row = make("div", `line ${person ? line.who : "note"}`);
     if (person) row.append(person.face());
@@ -85,6 +103,12 @@
 
   // New messages arrive in groups. They appear one by one, at reading speed.
   function reveal() {
+    // The client's own note, and a designer's stop, must not wait behind older messages.
+    const urgent = project.messages.findLastIndex((line) => line.who === "you" || line.now);
+    while (shown <= urgent) {
+      add(project.messages[shown], true);
+      shown += 1;
+    }
     if (shown >= project.messages.length) {
       revealing = false;
       showTyping();
@@ -98,11 +122,11 @@
   }
 
   function working() {
-    if (!["queued", "running"].includes(project.status)) return [];
+    if (!isRunning() || project.paused) return [];
     const next = project.messages[shown];
     if (next) return crew.has(next.who) ? [next.who] : [];
     if (!project.team.length) return [...crew.keys()];
-    return project.team.filter((p) => STEPS.includes(p.stage)).map((p) => p.id);
+    return project.team.filter((p) => STEPS.includes(p.stage) && !p.paused).map((p) => p.id);
   }
 
   function showTyping() {
@@ -130,6 +154,12 @@
     element.classList.add(id);
     element.querySelector(".easel-top").prepend(person.face());
     element.querySelector("h2").textContent = person.name;
+    element.querySelector(".stop").addEventListener("click", () => {
+      target.value = id;
+      if (!isPaused(id)) command("pause");
+      else showSteer();
+      note.focus();
+    });
     $("easels").append(element);
     easels.set(id, element);
     return element;
@@ -153,9 +183,13 @@
     const element = easelFor(member.id);
     const poster = project.posters.find((p) => p.name === member.id);
     const done = Boolean(poster);
-    const running = ["queued", "running"].includes(project.status);
+    const running = isRunning();
     const stage = done ? "done" : running || member.stage === "failed" ? member.stage : "failed";
     element.dataset.stage = stage;
+    element.classList.toggle("paused", running && isPaused(member.id));
+    const stop = element.querySelector(".stop");
+    stop.hidden = !running || !STEPS.includes(stage);
+    stop.textContent = isPaused(member.id) ? "Stopped. Tell me more" : "Stop and steer";
     const title = poster?.title || member.title || "";
     const styles = poster?.styles || member.styles || [];
     element.querySelector(".easel-title strong").textContent = title;
@@ -186,8 +220,105 @@
     }
   }
 
+  // Steering
+
+  const said = (id) => (id === "team" ? project.paused : project.team.find((p) => p.id === id)?.paused);
+
+  // "Everyone" counts as stopped when nobody is working.
+  function isPaused(id) {
+    if (asked.has(id)) return asked.get(id);
+    if (id !== "team" || !project.team.length) return Boolean(said(id));
+    const working = project.team.filter((p) => STEPS.includes(p.stage));
+    return working.length > 0 && working.every((p) => isPaused(p.id));
+  }
+
+  function showSteer() {
+    steer.hidden = !isRunning();
+    if (steer.hidden) return;
+    const working = project.team.filter((p) => !["done", "failed"].includes(p.stage));
+    const ids = ["team", ...working.map((p) => p.id)];
+    if ([...target.options].map((option) => option.value).join() !== ids.join()) {
+      const before = target.value;
+      target.replaceChildren(
+        ...ids.map((id) => new Option(crew.get(id)?.name || "Everyone", id)),
+      );
+      target.value = ids.includes(before) ? before : "team";
+    }
+    const stopped = isPaused(target.value);
+    pause.textContent = stopped ? "Carry on" : "Stop";
+    note.placeholder = stopped ? "What should change?" : "Change their course…";
+    $("say").disabled = !note.value.trim();
+  }
+
+  async function command(action, text = "") {
+    const persona = target.value;
+    steerError.hidden = true;
+    if (persona === "team") project.team.forEach((p) => asked.set(p.id, action === "pause"));
+    asked.set(persona, action === "pause");
+    project.team.forEach(drawEasel);
+    showSteer();
+    try {
+      const response = await fetch(`${root.dataset.url}/steer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ persona, action, text }),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(typeof body.detail === "string" ? body.detail : "The note was not sent.");
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(load, 1000);
+      return true;
+    } catch (error) {
+      asked.clear();
+      steerError.textContent = error.message;
+      steerError.hidden = false;
+      return false;
+    }
+  }
+
+  function settle() {
+    // Once the pipeline reports the same state, its word counts again.
+    for (const [id, paused] of asked) {
+      const member = project.team.find((p) => p.id === id);
+      const over = member && ["done", "failed"].includes(member.stage);
+      if (over || (id === "team" && project.team.length) || Boolean(said(id)) === paused) {
+        asked.delete(id);
+      }
+    }
+  }
+
+  steer.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = note.value.trim();
+    if (!text) return;
+    note.value = "";
+    if (!(await command("say", text))) note.value = text;
+    showSteer();
+  });
+  pause.addEventListener("click", () => {
+    const stopped = isPaused(target.value);
+    command(stopped ? "resume" : "pause");
+    if (!stopped) note.focus();
+  });
+  target.addEventListener("change", showSteer);
+  note.addEventListener("input", () => {
+    note.style.height = "auto";
+    note.style.height = `${note.scrollHeight}px`;
+    showSteer();
+  });
+  note.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || matchMedia("(pointer: coarse)").matches) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat) steer.requestSubmit();
+  });
+
   function render() {
-    const running = ["queued", "running"].includes(project.status);
+    const running = isRunning();
+    settle();
+    showSteer();
     root.dataset.status = project.status;
     // Posters made before the designers could talk have no team record.
     const team = project.team.length
@@ -226,7 +357,8 @@
       status.textContent = "Connection lost. Trying again.";
       wait = POLL * 2;
     }
-    window.setTimeout(load, wait);
+    window.clearTimeout(timer);
+    timer = window.setTimeout(load, wait);
   }
 
   load();

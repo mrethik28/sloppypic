@@ -3,20 +3,17 @@
 import base64
 import json
 import os
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as NotYet
 from pathlib import Path
+from threading import Thread
 
 import httpx
 import jsonschema
 
-from .llm import ModelError, Reply
+from .llm import IMAGE_TYPES, TIMEOUT, ModelError, Reply, Stop, Stopped
 
 MAX_TOKENS = 32000
-IMAGE_TYPES = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-}
 
 
 def _image(image: Path) -> tuple[str, str]:
@@ -50,7 +47,7 @@ def _reply(text: str, schema: dict | None) -> Reply:
 
 def _post(provider: str, url: str, headers: dict, body: dict) -> dict:
     try:
-        response = httpx.post(url, headers=headers, json=body, timeout=900)
+        response = httpx.post(url, headers=headers, json=body, timeout=TIMEOUT)
     except httpx.HTTPError as error:
         raise ModelError(f"{provider} API: {type(error).__name__}") from error
     if response.is_error:
@@ -65,7 +62,29 @@ def ask_api(
     images: tuple[Path, ...],
     schema: dict | None,
     web: bool,
+    stop: Stop | None = None,
 ) -> Reply:
+    if stop is None:
+        return _ask(prompt, model, system, images, schema, web)
+    reply: Future[Reply] = Future()
+
+    def work() -> None:
+        try:
+            reply.set_result(_ask(prompt, model, system, images, schema, web))
+        except Exception as error:  # noqa: BLE001 - raised again where the reply is read
+            reply.set_exception(error)
+
+    # A sent request cannot be recalled, so a stopped one is left to end unread.
+    Thread(target=work, daemon=True).start()
+    while True:
+        try:
+            return reply.result(timeout=0.5)
+        except NotYet:
+            if stop():
+                raise Stopped from None
+
+
+def _ask(prompt, model, system, images, schema, web) -> Reply:
     key = os.environ.get("SLOPPYPIC_API_KEY")
     if not key:
         raise ModelError("This deployment requires an API key")

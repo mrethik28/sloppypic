@@ -16,16 +16,17 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 MAX_REQUEST_LENGTH = 10_000
 MAX_STYLE_LENGTH = 500
+MAX_NOTE_LENGTH = 2_000
 MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
 MAX_JOBS_GLOBAL = 4
@@ -50,6 +51,14 @@ class ProjectRequest(BaseModel):
     request: str
     style: str = ""
     upload_ids: list[str] = []
+
+
+class Steer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona: str
+    action: Literal["pause", "say", "resume"]
+    text: str = Field(default="", max_length=MAX_NOTE_LENGTH)
 
 
 class JobLimit(HTTPException):
@@ -383,6 +392,45 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         with closing(connect()) as connection:
             row = _project(connection, project_id, user.id)
         return _project_json(row)
+
+    @app.post("/api/projects/{project_id}/steer", status_code=status.HTTP_202_ACCEPTED)
+    def steer(
+        request: Request,
+        project_id: str,
+        data: Steer,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, str]:
+        """Leaves a line for the pipeline, which reads it while a designer works."""
+        from .auth import connect, validate_csrf
+        from .pipeline import STEERING, TEAM
+        from .studio import report
+
+        validate_csrf(request, csrf)
+        with closing(connect()) as connection:
+            row = _project(connection, project_id, user.id)
+        run_dir = Path(row["run_dir"])
+        working = {
+            member["id"]
+            for member in report(run_dir)["team"]
+            if member["stage"] not in {"done", "failed"}
+        }
+        if row["status"] not in {"queued", "running"}:
+            raise HTTPException(status.HTTP_409_CONFLICT, "These posters are already finished.")
+        if data.persona != TEAM and data.persona not in working:
+            raise HTTPException(status.HTTP_409_CONFLICT, "This designer is not working now.")
+        text = data.text.strip()
+        if data.action == "say" and not text:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Write a note first.")
+        line = {
+            "id": uuid.uuid4().hex,
+            "persona": data.persona,
+            "action": data.action,
+            "text": text,
+        }
+        with (run_dir / STEERING).open("a") as file:
+            file.write(json.dumps(line, ensure_ascii=False) + "\n")
+        return {"id": line["id"]}
 
     @app.get("/projects/{project_id}", response_class=None)
     def project_page(

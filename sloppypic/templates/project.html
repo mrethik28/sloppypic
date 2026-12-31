@@ -6,6 +6,7 @@
 <div id="studio" class="studio" data-url="/api/projects/{{ project.id }}" data-files="/api/projects/{{ project.id }}/files/">
   <h1 class="visually-hidden">{{ project.request }}</h1>
   <section class="talk" aria-label="Conversation with the designers">
+    <div class="talk-scroll">
     <div class="bubble you">
       {% if project.references %}<div class="references">{% for url in project.references %}<img src="{{ url }}" alt="Your reference image {{ loop.index }}">{% endfor %}</div>{% endif %}
       <p>{{ project.request }}</p>
@@ -14,6 +15,19 @@
     <div id="thread" class="thread" role="log" aria-live="polite"></div>
     <div id="typing" class="typing" hidden></div>
     <p id="notice" class="notice" role="alert" hidden></p>
+    </div>
+    <form id="steer" class="steer bar" hidden>
+      <label class="visually-hidden" for="note">Note for the designers</label>
+      <textarea id="note" rows="1" maxlength="2000" placeholder="Change their course…"></textarea>
+      <div class="bar-tools">
+        <label class="tool target">To <select id="target" aria-label="Who gets the note"><option value="team">Everyone</option></select></label>
+        <button id="pause" class="tool" type="button">Stop</button>
+        <button id="say" class="send" type="submit" aria-label="Send note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        </button>
+      </div>
+      <p id="steer-error" class="notice" role="alert" hidden></p>
+    </form>
   </section>
   <section class="easels" aria-label="Posters">
     <p id="status" class="status" role="status"></p>
@@ -32,6 +46,7 @@
     <div class="sheet"><p class="sheet-note"></p></div>
     <p class="easel-title"><strong></strong><span></span></p>
     <ol class="steps"><li>Idea</li><li>Draw</li><li>Review</li></ol>
+    <button class="stop" type="button">Stop and steer</button>
     <div class="easel-links"></div>
   </article>
 </template>

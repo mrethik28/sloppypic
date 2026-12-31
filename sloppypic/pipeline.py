@@ -16,6 +16,9 @@ PROMPTS = Path(__file__).parent.parent / "prompts"
 PERSONAS = sorted(path.stem for path in (PROMPTS / "personas").glob("*.md"))
 STYLES = sorted(path.stem for path in (PROMPTS / "styles").glob("*.md"))
 EVENTS = "events.jsonl"
+STEERING = "steering.jsonl"
+TEAM = "team"  # a steering line for every designer
+PAUSE_LIMIT = 180  # seconds a stopped designer waits before carrying on
 POLISH_ROUNDS = 2
 FIX_ROUNDS = 2
 
@@ -129,6 +132,23 @@ def html_from(reply: str) -> str | None:
     return poster.split_font_weights(text[start.start() :].strip() + "\n")
 
 
+def json_lines(path: Path) -> list[dict]:
+    """The complete lines of a file that another process may be adding to."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return []
+    return [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines()]
+
+
+class Steered(Exception):
+    """The client stopped a designer and asked for something else."""
+
+    def __init__(self, notes: list[str]) -> None:
+        super().__init__("; ".join(notes))
+        self.notes = notes
+
+
 @dataclass
 class Run:
     request: str
@@ -139,6 +159,8 @@ class Run:
     cost: float = 0.0
     started: float = field(default_factory=time.monotonic)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _notes: dict[str, list[str]] = field(default_factory=dict)
+    _read: dict[str, int] = field(default_factory=dict)
 
     def log(self, message: str) -> None:
         minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
@@ -150,15 +172,72 @@ class Run:
         with self._lock, (self.out / EVENTS).open("a") as file:
             file.write(line + "\n")
 
-    def ask(self, prompt: str, model: str, **options) -> llm.Reply:
-        try:
-            reply = llm.ask(prompt, model, **options)
-        except llm.ModelError as error:
-            self.log(f"retrying after: {error}")
-            reply = llm.ask(prompt, model, **options)
+    def ask(self, prompt: str, model: str, who: str = "", **options) -> llm.Reply:
+        """Asks a model on behalf of a designer, whom the client can stop at any time."""
+        if who:
+            options["stop"] = lambda: self._pending(who)
+        retried = False
+        while True:
+            self.heed(who)
+            try:
+                reply = llm.ask(prompt, model, **options)
+                break
+            except llm.Stopped:
+                continue
+            except llm.ModelError as error:
+                if retried:
+                    raise
+                retried = True
+                self.log(f"retrying after: {error}")
         with self._lock:
             self.cost += reply.cost
         return reply
+
+    def wish(self, who: str) -> str:
+        """The request, with everything the client added for this designer."""
+        notes = self._notes.get(TEAM, []) + self._notes.get(who, [])
+        if not notes:
+            return self.request
+        return (
+            f"{self.request}\n\nThe client added this later. "
+            f"It overrides anything it conflicts with:\n{bullets(notes)}"
+        )
+
+    def heed(self, who: str) -> None:
+        """Waits while this designer is stopped. Raises Steered if the client left a note."""
+        if not who or not self._pending(who):
+            return
+        notes, paused, told = [], False, False
+        deadline = time.monotonic() + PAUSE_LIMIT
+        while True:
+            for line in self._unread(who, mark=True):
+                paused = line["action"] == "pause"
+                if line["action"] == "say":
+                    notes.append(line["text"])
+                    self.tell("steered", who, id=line["id"], text=line["text"], to=line["persona"])
+            late = time.monotonic() > deadline
+            if not paused or late:
+                break
+            if not told:
+                self.tell("paused", who)
+                told = True
+            time.sleep(0.3)
+        if notes:
+            self._notes.setdefault(who, []).extend(notes)
+            raise Steered(notes)
+        if told:
+            self.tell("resumed", who, late=late)
+
+    def _unread(self, who: str, mark: bool = False) -> list[dict]:
+        lines = json_lines(self.out / STEERING)
+        # What the team was told during research is already part of its findings.
+        start = self._read.get(who, self._read.get(TEAM, 0))
+        if mark:
+            self._read[who] = len(lines)
+        return [line for line in lines[start:] if line["persona"] in (who, TEAM)]
+
+    def _pending(self, who: str) -> bool:
+        return bool(self._unread(who))
 
     def saved(self, name: str, make: Callable[[], dict]) -> dict:
         """Reuses a finished step, so an interrupted run continues where it stopped."""
@@ -172,11 +251,19 @@ class Run:
 
 
 def research(run: Run) -> dict:
+    while True:
+        try:
+            return find_out(run)
+        except Steered:
+            run.tell("researching", again=True)
+
+
+def find_out(run: Run) -> dict:
     people = []
     for name in PERSONAS:
         about, _ = card("personas", name)
         people.append(f"{name}: suits {about['suits']}. Avoid for {about['avoid']}.")
-    prompt = fill("research", request=run.request, persona_list=bullets(people))
+    prompt = fill("research", request=run.wish(TEAM), persona_list=bullets(people))
     if run.style:
         prompt += (
             f"\n# Client's chosen style\nThe client explicitly chose {run.style}. "
@@ -187,7 +274,18 @@ def research(run: Run) -> dict:
             "\n# Reference images\nThe attached images are client references. "
             "Describe useful visual facts from them; do not assume they are layouts to copy.\n"
         )
-    return run.ask(prompt, llm.OPUS, schema=RESEARCH, web=True, images=tuple(run.images)).data
+    images = tuple(run.images)
+    return run.ask(prompt, llm.OPUS, who=TEAM, schema=RESEARCH, web=True, images=images).data
+
+
+def style_catalog(names: list[str]) -> str:
+    catalog = []
+    for name in names:
+        about, body = card("styles", name)
+        catalog.append(
+            f"{name}: {body.split(chr(10))[0]} Suits {about['suits']}. Avoid for {about['avoid']}."
+        )
+    return bullets(catalog)
 
 
 def write_brief(run: Run, name: str, findings: dict, taken: list[dict], fuse: bool) -> dict:
@@ -199,28 +297,27 @@ def write_brief(run: Run, name: str, findings: dict, taken: list[dict], fuse: bo
     shared = {key: value for key, value in findings.items() if key != "personas"}
     used = {style for b in taken for style in b["styles"]}
     free = [run.style] if run.style else [style for style in STYLES if style not in used]
-    catalog = []
-    for style in free:
-        about, body = card("styles", style)
-        catalog.append(
-            f"{style}: {body.split(chr(10))[0]} Suits {about['suits']}. Avoid for {about['avoid']}."
-        )
     count = "the client's chosen style"
     if fuse and not run.style:
         count = "two styles to fuse (the first leads, the second does one job the first can't)"
     elif not run.style:
         count = "one style"
-    brief = checked_brief(
-        run,
-        name,
-        "taste",
-        brief_schema(1 if run.style else 2 if fuse else 1, free),
-        persona=card("personas", name)[1],
-        research=json.dumps(shared, indent=2, ensure_ascii=False),
-        taken=bullets(ideas),
-        styles=bullets(catalog),
-        count=count,
-    )
+    while True:
+        try:
+            brief = checked_brief(
+                run,
+                name,
+                "taste",
+                brief_schema(1 if run.style else 2 if fuse else 1, free),
+                persona=card("personas", name)[1],
+                research=json.dumps(shared, indent=2, ensure_ascii=False),
+                taken=bullets(ideas),
+                styles=style_catalog(free),
+                count=count,
+            )
+            break
+        except Steered:
+            continue  # the note is now part of the request
     if run.style:
         brief["styles"] = [run.style]
     return {"persona": name, **brief}
@@ -230,10 +327,10 @@ def checked_brief(run: Run, label: str, prompt_name: str, schema: dict, **values
     """Asks for a brief, and once more if its text gets the client's facts wrong."""
     problems = ""
     for _ in range(2):
-        prompt = fill(prompt_name, request=run.request, problems=problems, **values)
-        brief = run.ask(prompt, llm.OPUS, schema=schema).data
-        facts = fill("facts", request=run.request, text=bullets(brief["text"]))
-        found = run.ask(facts, llm.SONNET, schema=PROBLEMS).data["problems"]
+        prompt = fill(prompt_name, request=run.wish(label), problems=problems, **values)
+        brief = run.ask(prompt, llm.OPUS, who=label, schema=schema).data
+        facts = fill("facts", request=run.wish(label), text=bullets(brief["text"]))
+        found = run.ask(facts, llm.SONNET, who=label, schema=PROBLEMS).data["problems"]
         if not found:
             break
         run.log(f"{label}: brief has fact problems: {'; '.join(found)}")
@@ -244,7 +341,56 @@ def checked_brief(run: Run, label: str, prompt_name: str, schema: dict, **values
     return {"fact_problems": found, **brief}
 
 
+def tell_brief(run: Run, name: str, brief: dict, revised: bool = False) -> None:
+    shown = ("considered", "title", "idea", "color", "type", "styles")
+    run.tell("briefed", name, revised=revised, **{key: brief[key] for key in shown})
+
+
+def revise(run: Run, brief: dict, folder: Path, notes: list[str]) -> tuple[dict, Path | None]:
+    """Changes the brief to what the client said. Also returns the drawing to adapt, if any."""
+    schema = brief_schema(len(brief["styles"]), STYLES)["properties"]
+    changed = checked_brief(
+        run,
+        folder.name,
+        "revise",
+        _object(redraw={"type": "boolean"}, **schema),
+        persona=card("personas", brief["persona"])[1],
+        brief=brief_text(brief),
+        notes=bullets(notes),
+        current=" + ".join(brief["styles"]),
+        styles=style_catalog(STYLES),
+    )
+    redraw = changed.pop("redraw")
+    brief = {"persona": brief["persona"], **changed}
+    (folder / "brief.json").write_text(json.dumps(brief, indent=2, ensure_ascii=False) + "\n")
+    tell_brief(run, folder.name, brief, revised=True)
+    # The client was looking at the newest draft.
+    drafts = sorted(folder.glob("v*.html"), key=lambda path: int(path.stem[1:]))
+    return brief, None if redraw or not drafts else drafts[-1]
+
+
 def build(run: Run, brief: dict, folder: Path) -> dict:
+    notes: list[str] = []
+    draft = None
+    while True:
+        try:
+            if notes:
+                brief, draft = revise(run, brief, folder, notes)
+            said, notes = notes, []
+            result, final = produce(run, brief, folder, draft, said)
+            run.heed(folder.name)
+            break
+        except Steered as steered:
+            notes = notes + steered.notes
+    for suffix in (".html", ".png", ".pdf"):
+        (folder / f"poster{suffix}").write_bytes(final.with_suffix(suffix).read_bytes())
+    return result
+
+
+def produce(
+    run: Run, brief: dict, folder: Path, draft: Path | None, notes: list[str]
+) -> tuple[dict, Path]:
+    """Draws and reviews one poster, starting from a draft if the client's notes allow it."""
     name, text = folder.name, brief_text(brief)
     _, character = card("personas", brief["persona"])
     style = style_text(brief["styles"])
@@ -256,7 +402,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
 
     def draw(prompt: str, *images: Path) -> tuple[Path, poster.Render] | None:
         nonlocal count
-        reply = run.ask(prompt, llm.SONNET, system=system, images=images).text
+        reply = run.ask(prompt, llm.SONNET, who=name, system=system, images=images).text
         html = html_from(reply)
         if html is None:
             if reply.strip().strip(".").upper() == "DONE":
@@ -270,8 +416,15 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
         run.tell("drafted", name, version=count)
         return path, shot
 
-    path, shot = draw(f"# Brief\n{text}")
-    for _ in range(POLISH_ROUNDS):
+    if draft:
+        fixes = fill("fix", brief=text, fixes=bullets(notes), html=draft.read_text())
+        path, shot = draw(fixes, draft.with_suffix(".png")) or (
+            draft,
+            poster.render(draft, brief["text"]),
+        )
+    else:
+        path, shot = draw(f"# Brief\n{text}")
+    for _ in range(1 if draft else POLISH_ROUNDS):
         prompt = fill("polish", brief=text, issues=bullets(shot.issues), html=path.read_text())
         better = draw(prompt, shot.png)
         if better is None:
@@ -281,21 +434,21 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
     previous, reviews = None, []
     for round_ in range(run.fixes + 1):
         run.tell("reviewing", name)
-        stranger = run.ask(fill("stranger"), llm.SONNET, images=(shot.png,)).text
+        stranger = run.ask(fill("stranger"), llm.SONNET, who=name, images=(shot.png,)).text
         images = "The only image is the poster."
         if previous:
             images = "The first image is the previous version. The second is the latest."
         prompt = fill(
             "review",
             persona=character,
-            request=run.request,
+            request=run.wish(name),
             brief=text,
             style=style,
             stranger=stranger,
             images=images,
         )
         shots = (previous[1].png, shot.png) if previous else (shot.png,)
-        verdict = run.ask(prompt, llm.OPUS, images=shots, schema=REVIEW).data
+        verdict = run.ask(prompt, llm.OPUS, who=name, images=shots, schema=REVIEW).data
         reviews.append({"version": path.stem, "stranger": stranger, **verdict})
         run.log(f"{name}: {path.stem} {'approved' if verdict['approve'] else 'needs fixes'}")
         run.tell("reviewed", name, approve=verdict["approve"], fixes=verdict["fixes"])
@@ -315,9 +468,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
             break
         previous, (path, shot) = (path, shot), changed
 
-    for suffix in (".html", ".png", ".pdf"):
-        (folder / f"poster{suffix}").write_bytes(path.with_suffix(suffix).read_bytes())
-    return {
+    result = {
         "title": brief["title"],
         "styles": brief["styles"],
         "final": path.stem,
@@ -325,6 +476,7 @@ def build(run: Run, brief: dict, folder: Path) -> dict:
         "issues": shot.issues,
         "reviews": reviews,
     }
+    return result, path
 
 
 def make(
@@ -346,20 +498,6 @@ def make(
     findings = run.saved("research.json", lambda: research(run))
     run.tell("researched", personas=findings["personas"], cliches=findings["cliches"][:3])
 
-    briefs = []
-    for person in findings["personas"]:
-        name = person["name"]
-        if any(b["persona"] == name for b in briefs):
-            continue
-        run.tell("thinking", name)
-        brief = run.saved(
-            f"{name}/brief.json", lambda n=name: write_brief(run, n, findings, briefs, fuse)
-        )
-        shown = ("considered", "title", "idea", "color", "type", "styles")
-        run.tell("briefed", name, **{key: brief[key] for key in shown})
-        run.log(f"{name} ({' + '.join(brief['styles'])}): {brief['title']}. {brief['idea']}")
-        briefs.append(brief)
-
     def finish(brief: dict) -> dict:
         name = brief["persona"]
         try:
@@ -371,8 +509,22 @@ def make(
             run.tell("failed", name)
             return {"title": brief["title"], "error": str(error)}
 
-    with ThreadPoolExecutor(len(briefs)) as pool:
-        results = list(pool.map(finish, briefs))
+    # Each designer must know the ideas before it, but drawing can start at once.
+    briefs, posters = [], []
+    with ThreadPoolExecutor(len(findings["personas"])) as pool:
+        for person in findings["personas"]:
+            name = person["name"]
+            if any(b["persona"] == name for b in briefs):
+                continue
+            run.tell("thinking", name)
+            brief = run.saved(
+                f"{name}/brief.json", lambda n=name: write_brief(run, n, findings, briefs, fuse)
+            )
+            tell_brief(run, name, brief)
+            run.log(f"{name} ({' + '.join(brief['styles'])}): {brief['title']}. {brief['idea']}")
+            briefs.append(brief)
+            posters.append(pool.submit(finish, brief))
+        results = [done.result() for done in posters]
     write_page(run)
     run.log(f"done, ${run.cost:.2f} at API prices: {out / 'index.html'}")
     return results

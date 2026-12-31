@@ -1,7 +1,9 @@
+import threading
+
 import httpx
 import pytest
 
-from sloppypic import llm_api
+from sloppypic import llm, llm_api
 
 SCHEMA = {
     "type": "object",
@@ -103,6 +105,15 @@ def test_network_failure_can_be_retried(monkeypatch):
     monkeypatch.setattr(llm_api.httpx, "post", post)
     with pytest.raises(llm_api.ModelError, match="ConnectTimeout"):
         llm_api.ask_api("Describe", CLAUDE, "", (), None, False)
+
+
+def test_a_slow_request_can_be_stopped(monkeypatch):
+    monkeypatch.setenv("SLOPPYPIC_API_KEY", "user-key")
+    answer = threading.Event()
+    monkeypatch.setattr(llm_api.httpx, "post", lambda *args, **kwargs: answer.wait(5))
+    with pytest.raises(llm.Stopped):
+        llm_api.ask_api("Draw", CLAUDE, "", (), None, False, lambda: True)
+    answer.set()
 
 
 def test_key_is_never_sent_for_an_unknown_model(provider):

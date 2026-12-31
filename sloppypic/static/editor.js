@@ -845,7 +845,7 @@
       for (let card of (await response.json()).assets) this.know(card);
     }
     know(card) {
-      this.cards.set(card.id, card), assetNames.set(card.id, card.name.replace(/\.\w{2,4}$/, "") || "Picture");
+      this.cards.set(card.id, card), assetNames.set(card.id, card.subject || card.name.replace(/\.\w{2,4}$/, "") || "Picture");
     }
     async render(asset, edit, signal) {
       let response = await fetch(`${this.host.project}/assets/${asset}/render`, { method: "POST", headers: this.host.headers, signal, body: JSON.stringify({ edit }) });
@@ -868,7 +868,10 @@
     }
     current() {
       let [element, more] = this.host.selected();
-      return element && !more && isImage(element) ? element : null;
+      if (!element || more) return null;
+      if (isImage(element)) return element;
+      let inside2 = [...element.querySelectorAll("[data-asset]")].filter(isImage);
+      return inside2.length === 1 && !element.querySelector("text") ? inside2[0] : null;
     }
     /** The edit people asked for last, even if its picture is not here yet. */
     wanted(element) {
@@ -2200,7 +2203,7 @@ ${copy.outerHTML}
     headers,
     project,
     selected: () => selected,
-    editable: (element) => editable().includes(element),
+    editable: (element) => editable().some((part) => part.contains(element)) && !isLocked(pathTo(element, doc)),
     palette: () => colorsIn(allParts(doc).filter((e) => !childParts(e).length), doc).map((c) => c.hex.toUpperCase()),
     commit(name, into) {
       return history.commit(name, selected, selected, into), refresh(), history.current;

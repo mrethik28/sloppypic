@@ -17,7 +17,7 @@ export interface Edit extends Partial<Record<Adjustment, number>> {
   scale?: number;
   outline?: { width: number; color: string };
 }
-export interface Card { id: string; name: string; width: number; height: number; alpha: boolean; description: string; url: string; thumb: string }
+export interface Card { id: string; name: string; subject: string; width: number; height: number; alpha: boolean; description: string; url: string; thumb: string }
 
 const WHOLE: Rect = { x: 0, y: 0, width: 1, height: 1 };
 

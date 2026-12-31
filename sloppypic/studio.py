@@ -125,8 +125,10 @@ def report(run_dir: Path) -> dict[str, Any]:
         if kind == "asked":
             asked, questions, known = True, event["questions"], [event["audience"]]
         elif kind == "answered":
+            # The mood and the use of a picture guide the designers, but are no details of the event.
+            facts = {q["question"] for q in questions if q["topic"] in {"audience", "fact"}}
+            known += [a["answer"] for a in event["answers"] if a["question"] in facts]
             questions = []
-            known += [answer["answer"] for answer in event["answers"]]
         elif kind == "researching":
             asked = True
         elif kind == "researched":

@@ -263,12 +263,12 @@ def visit(request, studio):
             lambda line: "Security Policy" in line.text and problems.append(line.text),
         )
 
-        def go(html):
+        def go(html, pick="halves"):
             studio.poster(html)
             page.goto(f"{url}/projects/project-1/posters/reducer/edit")
             page.wait_for_selector("body[data-ready]")
-            expect(page.locator(".row .name", has_text="halves")).to_be_visible()
-            page.locator(".row .name", has_text="halves").click()
+            expect(page.locator(".row .name", has_text=pick)).to_be_visible()
+            page.locator(".row .name", has_text=pick).click()
             expect(page.locator("#picture fieldset")).to_be_enabled()
             return page
 
@@ -505,6 +505,12 @@ def test_scaling_keeps_proportions_unless_shift_is_held(visit, html):
         return e.getBBox ? e.getBBox().width / e.getBBox().height : e.offsetWidth / e.offsetHeight }"""
     drag(page, (648, 480), (748, 530))
     assert page.evaluate(ratio) == pytest.approx(4 / 3, abs=0.01)
+
+
+def test_one_click_on_a_group_with_one_picture_shows_its_tools(visit, studio):
+    page = visit(re.sub(r"(<image\b[^>]*>(?:</image>)?)", r'<g id="dog">\1</g>', SVG), "Dog")
+    page.locator("#effects button", has_text="Gray").click()
+    assert until(page, lambda s: s["edit"])["edit"] == {"effect": "gray"}
 
 
 def test_the_brush_sends_a_mask(visit, studio):

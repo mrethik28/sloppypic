@@ -1065,7 +1065,8 @@ window.addEventListener("beforeunload", (event) => { if (history?.dirty || sessi
 new ResizeObserver(fit).observe(workspace);
 
 const pictures = new Pictures({
-  doc: () => doc, headers, project, selected: () => selected, editable: (element) => editable().includes(element),
+  doc: () => doc, headers, project, selected: () => selected, 
+  editable: (element) => editable().some((part) => part.contains(element)) && !isLocked(pathTo(element, doc)),
   palette: () => colorsIn(allParts(doc).filter((e) => !childParts(e).length), doc).map((c) => c.hex.toUpperCase()),
   commit(name, into) {
     history.commit(name, selected, selected, into);

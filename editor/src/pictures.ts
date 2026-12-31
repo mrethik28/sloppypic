@@ -135,7 +135,7 @@ export class Pictures {
 
   private know(card: Card): void {
     this.cards.set(card.id, card);
-    assetNames.set(card.id, card.name.replace(/\.\w{2,4}$/, "") || "Picture");
+    assetNames.set(card.id, card.subject || card.name.replace(/\.\w{2,4}$/, "") || "Picture");
   }
 
   private async render(asset: string, edit: Edit, signal?: AbortSignal): Promise<Rendered> {
@@ -166,7 +166,11 @@ export class Pictures {
   private cardOf(element: Element): Card | undefined { return this.cards.get(element.getAttribute("data-asset") ?? ""); }
   private current(): Picture | null {
     const [element, more] = this.host.selected();
-    return element && !more && isImage(element) ? element : null;
+    if (!element || more) return null;
+    if (isImage(element)) return element;
+    // A click picks the whole group. If one picture is all the group shows, people mean that picture.
+    const inside = [...element.querySelectorAll("[data-asset]")].filter(isImage);
+    return inside.length === 1 && !element.querySelector("text") ? inside[0] : null;
   }
   /** The edit people asked for last, even if its picture is not here yet. */
   private wanted(element: Element): Edit { return this.jobs.get(element)?.next ?? editOf(element); }

@@ -82,7 +82,10 @@ def test_wrong_password_and_duplicate_registration_are_rejected(client):
 def test_tampered_session_is_not_accepted(client):
     register(client)
     cookie = client.cookies.get("sloppypic_session")
-    client.cookies.set("sloppypic_session", cookie[:-1] + ("A" if cookie[-1] != "A" else "B"))
+    # Not the last character: it holds spare bits, so another letter can mean the same signature.
+    body, signature = cookie.rsplit(".", 1)
+    signature = ("A" if signature[0] != "A" else "B") + signature[1:]
+    client.cookies.set("sloppypic_session", f"{body}.{signature}")
     response = client.get("/settings")
     assert response.status_code == 401
 

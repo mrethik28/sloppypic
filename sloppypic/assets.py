@@ -173,7 +173,7 @@ def _quiet(small: Image.Image) -> list[str]:
 def clean_edit(edit: dict) -> dict:
     """The same edit without defaults, in one order. Raises ValueError if it can't be made."""
     if not isinstance(edit, dict):
-        raise ValueError("An edit must be an object")
+        raise ValueError("An edit must be an object")  # noqa: TRY004 - shown to the user
     known = {"crop", "flip"}
     if unknown := set(edit) - known:
         raise ValueError(f"Unknown edit: {', '.join(sorted(unknown))}")

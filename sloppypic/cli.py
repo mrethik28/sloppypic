@@ -18,6 +18,7 @@ def main() -> None:
         "--image", type=Path, action="append", default=[], help="reference image (repeatable)"
     )
     new.add_argument("--style", choices=STYLES, default="", help="use this style for every poster")
+    new.add_argument("--audience", default="", help="who the poster is for")
     new.add_argument("--fuse", action="store_true", help="fuse two styles in each poster")
 
     again = commands.add_parser("remix", help="make a new version of a finished poster")
@@ -44,6 +45,7 @@ def main() -> None:
             args.fixes,
             images=args.image,
             style=args.style,
+            audience=args.audience,
         )
         sys.exit(any("error" in result for result in results))
 

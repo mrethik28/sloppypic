@@ -3,15 +3,16 @@
 import base64
 import json
 import os
+from collections.abc import Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as NotYet
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import httpx
 import jsonschema
 
-from .llm import IMAGE_TYPES, TIMEOUT, ModelError, Reply, Stop, Stopped
+from .llm import IMAGE_TYPES, TIMEOUT, ModelError, Reply, Stop, Stopped, Watch
 
 MAX_TOKENS = 32000
 
@@ -45,14 +46,25 @@ def _reply(text: str, schema: dict | None) -> Reply:
     return Reply(text, data, 0.0)
 
 
-def _post(provider: str, url: str, headers: dict, body: dict) -> dict:
+def _stream(provider: str, url: str, headers: dict, body: dict, gone: Event) -> Iterator[dict]:
+    """The provider's events. Hangs up when nobody waits for the reply any more."""
     try:
-        response = httpx.post(url, headers=headers, json=body, timeout=TIMEOUT)
+        with httpx.stream(
+            "POST", url, headers=headers, json={**body, "stream": True}, timeout=TIMEOUT
+        ) as response:
+            if response.is_error:
+                response.read()
+                raise ModelError(f"{provider} API {response.status_code}: {response.text[-500:]}")
+            for line in response.iter_lines():
+                if gone.is_set():
+                    raise Stopped
+                if line.startswith("data: {"):
+                    event = json.loads(line[6:])
+                    if event.get("type") == "error":
+                        raise ModelError(f"{provider} API: {line[-500:]}")
+                    yield event
     except httpx.HTTPError as error:
         raise ModelError(f"{provider} API: {type(error).__name__}") from error
-    if response.is_error:
-        raise ModelError(f"{provider} API {response.status_code}: {response.text[-500:]}")
-    return response.json()
 
 
 def ask_api(
@@ -63,39 +75,42 @@ def ask_api(
     schema: dict | None,
     web: bool,
     stop: Stop | None = None,
+    watch: Watch | None = None,
 ) -> Reply:
-    if stop is None:
-        return _ask(prompt, model, system, images, schema, web)
     reply: Future[Reply] = Future()
+    gone = Event()
+    watch = watch or (lambda kind, text: None)
 
     def work() -> None:
         try:
-            reply.set_result(_ask(prompt, model, system, images, schema, web))
+            reply.set_result(_ask(prompt, model, system, images, schema, web, watch, gone))
         except Exception as error:  # noqa: BLE001 - raised again where the reply is read
             reply.set_exception(error)
 
-    # A sent request cannot be recalled, so a stopped one is left to end unread.
+    # A silent connection cannot be checked, so the request runs beside the stop() check.
     Thread(target=work, daemon=True).start()
     while True:
         try:
             return reply.result(timeout=0.5)
         except NotYet:
-            if stop():
+            if stop and stop():
+                gone.set()
                 raise Stopped from None
 
 
-def _ask(prompt, model, system, images, schema, web) -> Reply:
+def _ask(prompt, model, system, images, schema, web, watch, gone) -> Reply:
     key = os.environ.get("SLOPPYPIC_API_KEY")
     if not key:
         raise ModelError("This deployment requires an API key")
     if model.startswith("claude-"):
-        return _anthropic(prompt, model, system, images, schema, web, key)
+        return _anthropic(prompt, model, system, images, schema, web, watch, gone, key)
     if model.startswith("openai/"):
-        return _openai(prompt, model.removeprefix("openai/"), system, images, schema, web, key)
+        name = model.removeprefix("openai/")
+        return _openai(prompt, name, system, images, schema, web, watch, gone, key)
     raise ModelError(f"No direct API for model: {model}")
 
 
-def _anthropic(prompt, model, system, images, schema, web, key) -> Reply:
+def _anthropic(prompt, model, system, images, schema, web, watch, gone, key) -> Reply:
     content = []
     for image in images:
         media_type, data = _image(image)
@@ -111,19 +126,33 @@ def _anthropic(prompt, model, system, images, schema, web, key) -> Reply:
         body["system"] = instructions
     if web:
         body["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
-    result = _post(
+    events = _stream(
         "Anthropic",
         "https://api.anthropic.com/v1/messages",
         {"x-api-key": key, "anthropic-version": "2023-06-01"},
         body,
+        gone,
     )
-    if result.get("stop_reason") != "end_turn":
-        raise ModelError(f"Anthropic API stopped early: {result.get('stop_reason')}")
-    text = "".join(part["text"] for part in result["content"] if part["type"] == "text")
+    text, query, ending = "", "", None
+    for event in events:
+        if event["type"] == "content_block_start":
+            query = ""
+        elif event["type"] == "content_block_delta":
+            if part := event["delta"].get("text"):
+                text += part
+                watch("text", part)
+            query += event["delta"].get("partial_json", "")
+        elif event["type"] == "content_block_stop" and query:
+            watch("search", json.loads(query).get("query", ""))
+            query = ""
+        elif event["type"] == "message_delta":
+            ending = event["delta"].get("stop_reason")
+    if ending != "end_turn":
+        raise ModelError(f"Anthropic API stopped early: {ending}")
     return _reply(text, schema)
 
 
-def _openai(prompt, model, system, images, schema, web, key) -> Reply:
+def _openai(prompt, model, system, images, schema, web, watch, gone, key) -> Reply:
     content = [{"type": "input_image", "image_url": _image_url(image)} for image in images]
     content.append({"type": "input_text", "text": prompt})
     body = {
@@ -139,19 +168,23 @@ def _openai(prompt, model, system, images, schema, web, key) -> Reply:
         body["text"] = {
             "format": {"type": "json_schema", "name": "response", "strict": True, "schema": schema}
         }
-    result = _post(
+    events = _stream(
         "OpenAI",
         "https://api.openai.com/v1/responses",
         {"Authorization": f"Bearer {key}"},
         body,
+        gone,
     )
-    if result.get("status") != "completed":
-        raise ModelError(f"OpenAI API stopped early: {result.get('incomplete_details')}")
-    text = "".join(
-        part["text"]
-        for item in result["output"]
-        if item["type"] == "message"
-        for part in item["content"]
-        if part["type"] == "output_text"
-    )
+    text, ending = "", None
+    for event in events:
+        if event["type"] == "response.output_text.delta":
+            text += event["delta"]
+            watch("text", event["delta"])
+        elif event["type"] == "response.output_item.done":
+            if event["item"]["type"] == "web_search_call":
+                watch("search", event["item"].get("action", {}).get("query", ""))
+        elif event["type"] in {"response.completed", "response.incomplete", "response.failed"}:
+            ending = event["type"].removeprefix("response.")
+    if ending != "completed":
+        raise ModelError(f"OpenAI API stopped early: {ending}")
     return _reply(text, schema)

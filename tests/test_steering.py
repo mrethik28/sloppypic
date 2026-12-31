@@ -11,11 +11,11 @@ NOTE = "Use a cat instead"
 
 
 def say(persona, text=NOTE):
-    return {"id": f"{persona}-{text}", "persona": persona, "action": "say", "text": text}
+    return {"id": f"{persona}-{text}", "personas": [persona], "action": "say", "text": text}
 
 
 def do(persona, action):
-    return {"id": action, "persona": persona, "action": action, "text": ""}
+    return {"id": action, "personas": [persona], "action": action, "text": ""}
 
 
 @pytest.fixture
@@ -146,3 +146,12 @@ def test_a_forgotten_pause_ends_by_itself(studio_run, monkeypatch):
     said = [line["text"] for line in report["messages"] if line["who"] == "reducer"]
     stopped = said.index("I stopped. What should I do differently?")
     assert "I did not hear from you, so I carried on." in said[stopped:]
+
+
+def test_note_to_two_designers_leaves_the_third_alone(studio_run):
+    line = {**say("reducer"), "personas": ["reducer", "storyteller"]}
+    prompts, report, _ = studio_run(is_polish_of_reducer, line)
+    reached = [n for n in TEAM if any(NOTE in p and p.startswith(character(n)) for p in prompts)]
+    assert reached == ["reducer", "storyteller"]
+    (note,) = [line for line in report["messages"] if line["who"] == "you"]
+    assert note["to"] == ["reducer", "storyteller"]

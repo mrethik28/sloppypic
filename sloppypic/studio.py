@@ -1,10 +1,12 @@
 """What the designers say while they work. Every line comes from the pipeline's own output."""
 
+import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
-from .pipeline import EVENTS, PERSONAS, TEAM, card, json_lines
+from .pipeline import EVENTS, LIVE, PERSONAS, TEAM, card, json_lines
 
 STAGES = {
     "thinking": "idea",
@@ -119,7 +121,115 @@ def report(run_dir: Path) -> dict[str, Any]:
         member["stage"] = STAGES.get(event["kind"], member["stage"])
         member["paused"] = event["kind"] == "paused"
         if event["kind"] == "briefed":
-            member.update(title=event["title"], styles=event["styles"])
+            colors = [color["hex"] for color in map(_color, event["color"]) if color]
+            member.update(title=event["title"], styles=event["styles"], colors=colors)
         if "version" in event:
             member["draft"] = event["version"]
     return {"messages": messages, "team": list(team.values()), "paused": paused}
+
+
+def partial_json(text: str) -> dict[str, Any]:
+    """The part of a JSON object that a model has written so far."""
+    text = text[max(text.find("{"), 0) :]
+    stack: list[str] = []
+    cuts = []  # places where the text can end without a half-written entry
+    quoted = escaped = False
+    for index, char in enumerate(text):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]" and stack:
+            stack.pop()
+        elif char == ",":
+            cuts.append((index, "".join(reversed(stack))))
+    ends = "".join(reversed(stack))
+    if quoted:
+        text = (
+            re.sub(r"\\(u[0-9a-fA-F]{0,3})?$", "", text) if escaped or "\\u" in text[-5:] else text
+        )
+        ends = '"' + ends
+    for part, closing in [(text, ends), *((text[:i], c) for i, c in reversed(cuts[-3:]))]:
+        try:
+            data = json.loads(part + closing)
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            continue
+    return {}
+
+
+def _texts(value: Any) -> list[str]:
+    return [item for item in value if isinstance(item, str) and item] if value else []
+
+
+def _now(state: dict[str, Any]) -> dict[str, Any]:
+    """What to show of the model output a designer is writing."""
+    step, text = state["step"], state["text"]
+    now: dict[str, Any] = {"step": step, "since": state["since"]}
+    if step == "research":
+        found = partial_json(text)
+        notes = _texts(found.get("language")) + _texts(found.get("visual_links"))
+        now["searches"] = state["searches"][-3:]
+        now["items"] = [re.sub(r"\s*\(?https?://\S*", "", note) for note in notes[-2:]]
+    elif step in {"idea", "revise"}:
+        brief = partial_json(text)
+        now["items"] = _texts(brief.get("considered"))[-3:]
+        now["title"] = brief.get("title") or ""
+        now["text"] = brief.get("visual") or brief.get("idea") or ""
+    elif step == "review":
+        now["items"] = [_short(fix) for fix in _texts(partial_json(text).get("fixes"))]
+    elif step == "stranger":
+        now["text"] = text.replace("*", "")
+    elif step == "draw":
+        start = re.search(r"<!doctype html|<html", text, re.IGNORECASE)
+        now["planning"] = start is None
+        now["html"] = text[start.start() :].split("```")[0] if start and "<body" in text else ""
+    elif step == "change" and state["size"]:
+        now["percent"] = min(95, 100 * len(text.encode()) // state["size"])
+    return now
+
+
+def live(run_dir: Path) -> dict[str, dict[str, Any]]:
+    """What each designer is doing at this moment, by name."""
+    found = {}
+    for path in (run_dir / LIVE).glob("*.json"):
+        try:
+            found[path.stem] = _now(json.loads(path.read_text()))
+        except FileNotFoundError:  # the designer finished between the two reads
+            continue
+    return found
+
+
+class Feed:
+    """Picks what changed since the last look, for a live connection."""
+
+    HTML_EVERY = 1.0  # seconds between two looks at a drawing in progress
+
+    def __init__(self) -> None:
+        self.sent: dict[str, dict[str, Any]] = {}
+        self.drawn: dict[str, float] = {}
+
+    def changes(self, now: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any] | None]:
+        changed: dict[str, dict[str, Any] | None] = {}
+        for who, state in now.items():
+            if state == self.sent.get(who):
+                continue
+            if state.get("html"):
+                if time.monotonic() - self.drawn.get(who, 0) < self.HTML_EVERY:
+                    continue
+                self.drawn[who] = time.monotonic()
+            changed[who] = state
+        changed |= {who: None for who in self.sent if who not in now}
+        for who, state in changed.items():
+            if state is None:
+                del self.sent[who]
+            else:
+                self.sent[who] = state
+        return changed

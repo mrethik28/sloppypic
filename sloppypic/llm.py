@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -43,6 +44,8 @@ IMAGE_TYPES = {
     ".webp": "image/webp",
 }
 Stop = Callable[[], bool]
+# Called with ("text", next part), ("search", query) or ("restart", "") while the model works.
+Watch = Callable[[str, str], None]
 _slots = threading.Semaphore(4)
 
 
@@ -73,7 +76,12 @@ def _slot(stop: Stop | None) -> Iterator[None]:
 
 
 def _execute(
-    command: list[str], stop: Stop | None, cwd: str, env: dict[str, str], text: str | None = None
+    command: list[str],
+    stop: Stop | None,
+    cwd: str,
+    env: dict[str, str],
+    text: str | None = None,
+    on_line: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess:
     """Runs a CLI and ends it, with everything it started, when stop() becomes true."""
     process = subprocess.Popen(
@@ -86,14 +94,35 @@ def _execute(
         env=env,
         start_new_session=True,
     )
+    out, err = [], []
+
+    def write() -> None:
+        try:
+            with process.stdin as pipe:
+                pipe.write(text)
+        except BrokenPipeError:
+            pass  # the process ended early; its exit code says why
+
+    def read() -> None:
+        for line in process.stdout:
+            out.append(line)
+            if on_line:
+                on_line(line)
+
+    jobs = [read, lambda: err.append(process.stderr.read())] + ([write] if text else [])
+    threads = [threading.Thread(target=job, daemon=True) for job in jobs]
+    for thread in threads:
+        thread.start()
     deadline = time.monotonic() + TIMEOUT
     try:
         while True:
             try:
-                out, err = process.communicate(text, timeout=0.5)
-                return subprocess.CompletedProcess(command, process.returncode, out, err)
+                code = process.wait(timeout=0.5)
+                for thread in threads:
+                    thread.join()
+                return subprocess.CompletedProcess(command, code, "".join(out), "".join(err))
             except subprocess.TimeoutExpired:
-                text = None  # already handed over
+                pass
             if stop and stop():
                 raise Stopped
             if time.monotonic() > deadline:
@@ -103,8 +132,68 @@ def _execute(
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        process.communicate()
+        process.wait()
         raise
+
+
+def _claude_lines(watch: Watch, structured: bool) -> Callable[[str], None]:
+    """Turns Claude Code's stream into watch() calls."""
+    block = ""
+
+    def on_line(line: str) -> None:
+        nonlocal block
+        if not line.startswith("{"):
+            return
+        message = json.loads(line)
+        if message.get("type") == "assistant":
+            for part in message["message"]["content"]:
+                if part.get("name") == "WebSearch":
+                    watch("search", part["input"].get("query", ""))
+        if message.get("type") != "stream_event":
+            return
+        event = message["event"]
+        if event["type"] == "content_block_start":
+            block = event["content_block"].get("name") or event["content_block"]["type"]
+            if block == "StructuredOutput":
+                watch("restart", "")
+        elif event["type"] == "content_block_delta":
+            delta = event["delta"]
+            if structured and block == "StructuredOutput":
+                watch("text", delta.get("partial_json", ""))
+            elif not structured and block == "text":
+                watch("text", delta.get("text", ""))
+
+    return on_line
+
+
+def _omp_lines(watch: Watch, structured: bool) -> Callable[[str], None]:
+    """Turns OMP's stream into watch() calls. A structured reply is the "data" of a yield call."""
+    call = None  # the start of a tool call, until it is clear which one it is
+
+    def on_line(line: str) -> None:
+        nonlocal call
+        if not line.startswith("{"):
+            return
+        message = json.loads(line)
+        if message.get("type") == "tool_execution_start" and message["toolName"] == "web_search":
+            watch("search", message["args"].get("query", ""))
+        event = message.get("assistantMessageEvent") or {}
+        kind, part = event.get("type"), event.get("delta", "")
+        if kind == "text_delta" and not structured:
+            watch("text", part)
+        elif kind == "toolcall_start" and structured:
+            call = ""
+        elif kind == "toolcall_delta" and structured:
+            if call is None:
+                watch("text", part)
+                return
+            call += part
+            if start := re.match(r'\s*\{\s*"data"\s*:\s*(?=\{)', call):
+                watch("restart", "")
+                watch("text", call[start.end() :])
+                call = None
+
+    return on_line
 
 
 def ask(
@@ -115,13 +204,14 @@ def ask(
     schema: dict | None = None,
     web: bool = False,
     stop: Stop | None = None,
+    watch: Watch | None = None,
 ) -> Reply:
     if BACKEND == "api":
         from .llm_api import ask_api
 
-        return ask_api(prompt, model, system, images, schema, web, stop)
+        return ask_api(prompt, model, system, images, schema, web, stop, watch)
     if BACKEND == "omp":
-        return ask_omp(prompt, model, system, images, schema, web, stop)
+        return ask_omp(prompt, model, system, images, schema, web, stop, watch)
     if BACKEND != "claude":
         raise ModelError(f"Unknown SLOPPYPIC_BACKEND: {BACKEND}")
     content = [
@@ -140,6 +230,8 @@ def ask(
 
     command = ["claude", "-p", "--model", model, "--effort", "medium"]
     command += ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+    if watch:
+        command += ["--include-partial-messages"]
     # Nothing from the user's own Claude setup may leak into the designs.
     command += ["--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"]
     command += ["--setting-sources", "", "--system-prompt", system]
@@ -151,7 +243,8 @@ def ask(
 
     with _slot(stop), tempfile.TemporaryDirectory() as empty:
         line = json.dumps(message) + "\n"
-        done = _execute(command, stop, empty, process_environment(model), line)
+        on_line = _claude_lines(watch, bool(schema)) if watch else None
+        done = _execute(command, stop, empty, process_environment(model), line, on_line)
     events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if result is None or result.get("is_error"):
@@ -171,6 +264,7 @@ def ask_omp(
     schema: dict | None,
     web: bool,
     stop: Stop | None = None,
+    watch: Watch | None = None,
 ) -> Reply:
     """OMP needs a direct prompt; piped stdin can stall in its headless startup."""
     command = [
@@ -197,7 +291,8 @@ def ask_omp(
             schema_path.write_text(json.dumps(schema))
             command += ["--output-schema", str(schema_path)]
         with _slot(stop):
-            done = _execute(command, stop, empty, process_environment(model))
+            on_line = _omp_lines(watch, bool(schema)) if watch else None
+            done = _execute(command, stop, empty, process_environment(model), on_line=on_line)
     events = []
     for line in done.stdout.splitlines():
         try:

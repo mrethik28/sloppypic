@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -19,7 +20,8 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
-from fastapi.responses import FileResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,6 +29,8 @@ from pydantic import BaseModel, ConfigDict, Field
 MAX_REQUEST_LENGTH = 10_000
 MAX_STYLE_LENGTH = 500
 MAX_NOTE_LENGTH = 2_000
+MAX_AUDIENCE_LENGTH = 300
+LIVE_EVERY = 0.4  # seconds between two looks at a running job
 MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
 MAX_JOBS_GLOBAL = 4
@@ -50,13 +54,14 @@ class ProjectRequest(BaseModel):
 
     request: str
     style: str = ""
+    audience: str = Field(default="", max_length=MAX_AUDIENCE_LENGTH)
     upload_ids: list[str] = []
 
 
 class Steer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    persona: str
+    personas: list[str] = Field(min_length=1, max_length=4)
     action: Literal["pause", "say", "resume"]
     text: str = Field(default="", max_length=MAX_NOTE_LENGTH)
 
@@ -195,6 +200,7 @@ def _project_json(row: Any) -> dict[str, Any]:
         "id": row["id"],
         "request": row["request"],
         "style": row["style"],
+        "audience": row["audience"],
         "status": row["status"],
         "error": row["error"],
         "created_at": row["created_at"],
@@ -269,6 +275,9 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         connection.execute(
             "CREATE INDEX IF NOT EXISTS projects_user_created ON projects(user_id, created_at DESC)"
         )
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(projects)")}
+        if "audience" not in columns:
+            connection.execute("ALTER TABLE projects ADD COLUMN audience TEXT NOT NULL DEFAULT ''")
         # Jobs live in this process, so an unfinished one cannot survive a restart.
         connection.execute(
             "UPDATE projects SET status = 'failed', error = ? WHERE status IN ('queued', 'running')",
@@ -348,13 +357,14 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             with closing(connect()) as connection:
                 connection.execute(
                     """INSERT INTO projects
-                    (id, user_id, request, style, status, error, run_dir, created_at)
-                    VALUES (?, ?, ?, ?, 'queued', '', ?, ?)""",
+                    (id, user_id, request, style, audience, status, error, run_dir, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'queued', '', ?, ?)""",
                     (
                         project_id,
                         user.id,
                         request_text,
                         style,
+                        data.audience.strip(),
                         str(run_dir),
                         created_at,
                     ),
@@ -376,6 +386,8 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                 command.extend(("--image", str(image)))
             if style:
                 command.extend(("--style", style))
+            if audience := data.audience.strip():
+                command.append(f"--audience={audience}")
         except ValueError as error:  # a missing API key or an expired image, worded for the user
             jobs.release(user.id)
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
@@ -392,6 +404,41 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         with closing(connect()) as connection:
             row = _project(connection, project_id, user.id)
         return _project_json(row)
+
+    @app.get("/api/projects/{project_id}/stream")
+    async def project_stream(
+        request: Request, project_id: str, user: Annotated[Any, Depends(_user)]
+    ) -> StreamingResponse:
+        """Sends the project whenever it changes, and what the designers write as they write it."""
+        from .auth import connect
+        from .studio import Feed, live
+
+        def look() -> tuple[dict[str, Any], dict[str, Any]]:
+            with closing(connect()) as connection:
+                row = _project(connection, project_id, user.id)
+            running = row["status"] in {"queued", "running"}
+            return _project_json(row), live(Path(row["run_dir"])) if running else {}
+
+        first = await run_in_threadpool(look)
+
+        async def events() -> AsyncIterator[str]:
+            feed, sent, seen = Feed(), None, first
+            while True:
+                project, now = seen
+                if project != sent:
+                    sent = project
+                    yield f"event: project\ndata: {json.dumps(project)}\n\n"
+                if changes := feed.changes(now):
+                    yield f"event: live\ndata: {json.dumps(changes)}\n\n"
+                if project["status"] not in {"queued", "running"}:
+                    return
+                await asyncio.sleep(LIVE_EVERY)
+                if await request.is_disconnected():
+                    return
+                seen = await run_in_threadpool(look)
+
+        headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
 
     @app.post("/api/projects/{project_id}/steer", status_code=status.HTTP_202_ACCEPTED)
     def steer(
@@ -417,14 +464,14 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         }
         if row["status"] not in {"queued", "running"}:
             raise HTTPException(status.HTTP_409_CONFLICT, "These posters are already finished.")
-        if data.persona != TEAM and data.persona not in working:
+        if data.personas != [TEAM] and not working.issuperset(data.personas):
             raise HTTPException(status.HTTP_409_CONFLICT, "This designer is not working now.")
         text = data.text.strip()
         if data.action == "say" and not text:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Write a note first.")
         line = {
             "id": uuid.uuid4().hex,
-            "persona": data.persona,
+            "personas": data.personas,
             "action": data.action,
             "text": text,
         }

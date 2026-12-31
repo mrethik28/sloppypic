@@ -1,4 +1,6 @@
+import json
 import threading
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -16,23 +18,42 @@ CLAUDE = "claude-opus-5-6"
 
 @pytest.fixture
 def provider(monkeypatch):
-    """Replays one provider result and records the request."""
+    """Streams one provider result and records the request."""
     monkeypatch.setenv("SLOPPYPIC_API_KEY", "user-key")
     sent = {}
 
-    def replay(result, status=200):
-        def post(url, **kwargs):
+    def replay(events, status=200):
+        @contextmanager
+        def stream(method, url, **kwargs):
             sent.update(url=url, **kwargs)
-            return httpx.Response(status, json=result)
+            lines = "".join(f"event: x\ndata: {json.dumps(event)}\n\n" for event in events)
+            yield httpx.Response(status, text=lines)
 
-        monkeypatch.setattr(llm_api.httpx, "post", post)
+        monkeypatch.setattr(llm_api.httpx, "stream", stream)
         return sent
 
     return replay
 
 
 def claude_says(text, stop_reason="end_turn"):
-    return {"content": [{"type": "text", "text": text}], "stop_reason": stop_reason}
+    middle = len(text) // 2
+    return [
+        {"type": "message_start"},
+        {"type": "content_block_start", "content_block": {"type": "text"}},
+        *(
+            {"type": "content_block_delta", "delta": {"type": "text_delta", "text": part}}
+            for part in (text[:middle], text[middle:])
+        ),
+        {"type": "content_block_stop"},
+        {"type": "message_delta", "delta": {"stop_reason": stop_reason}},
+    ]
+
+
+def openai_says(text, ending="completed"):
+    return [
+        {"type": "response.output_text.delta", "delta": text},
+        {"type": f"response.{ending}", "response": {}},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -65,8 +86,7 @@ def test_reference_images_keep_their_type(provider, tmp_path, suffix, media_type
 
 
 def test_openai_structured_reply(provider):
-    message = {"type": "message", "content": [{"type": "output_text", "text": '{"answer":"OK"}'}]}
-    sent = provider({"status": "completed", "output": [{"type": "reasoning"}, message]})
+    sent = provider(openai_says('{"answer":"OK"}'))
     reply = llm_api.ask_api("Describe", "openai/gpt-5.2", "", (), SCHEMA, False)
     assert reply.data == {"answer": "OK"}
     assert sent["url"] == "https://api.openai.com/v1/responses"
@@ -78,7 +98,7 @@ def test_openai_structured_reply(provider):
     [
         (CLAUDE, claude_says("<html>half a poster", "max_tokens")),
         (CLAUDE, claude_says("")),
-        ("openai/gpt-5.2", {"status": "incomplete", "output": []}),
+        ("openai/gpt-5.2", openai_says("<html>half", "incomplete")),
     ],
 )
 def test_incomplete_replies_are_errors(provider, model, result):
@@ -91,7 +111,7 @@ def test_invalid_json_and_rejected_key_are_errors(provider):
     provider(claude_says("not json"))
     with pytest.raises(llm_api.ModelError, match="structured output"):
         llm_api.ask_api("Describe", CLAUDE, "", (), SCHEMA, False)
-    provider({"error": "invalid key"}, status=401)
+    provider([{"error": "invalid key"}], status=401)
     with pytest.raises(llm_api.ModelError, match="401"):
         llm_api.ask_api("Describe", CLAUDE, "", (), None, False)
 
@@ -99,25 +119,72 @@ def test_invalid_json_and_rejected_key_are_errors(provider):
 def test_network_failure_can_be_retried(monkeypatch):
     monkeypatch.setenv("SLOPPYPIC_API_KEY", "user-key")
 
-    def post(url, **kwargs):
+    def stream(*args, **kwargs):
         raise httpx.ConnectTimeout("slow")
 
-    monkeypatch.setattr(llm_api.httpx, "post", post)
+    monkeypatch.setattr(llm_api.httpx, "stream", stream)
     with pytest.raises(llm_api.ModelError, match="ConnectTimeout"):
         llm_api.ask_api("Describe", CLAUDE, "", (), None, False)
 
 
-def test_a_slow_request_can_be_stopped(monkeypatch):
+def test_a_stopped_request_hangs_up(monkeypatch):
     monkeypatch.setenv("SLOPPYPIC_API_KEY", "user-key")
-    answer = threading.Event()
-    monkeypatch.setattr(llm_api.httpx, "post", lambda *args, **kwargs: answer.wait(5))
+    more, closed = threading.Event(), threading.Event()
+
+    class Slow:
+        is_error = False
+
+        def iter_lines(self):
+            yield 'data: {"type": "ping"}'
+            more.wait(5)
+            yield 'data: {"type": "ping"}'
+            raise AssertionError("still reading after the stop")
+
+    @contextmanager
+    def stream(*args, **kwargs):
+        try:
+            yield Slow()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(llm_api.httpx, "stream", stream)
     with pytest.raises(llm.Stopped):
         llm_api.ask_api("Draw", CLAUDE, "", (), None, False, lambda: True)
-    answer.set()
+    more.set()
+    assert closed.wait(2)
+
+
+def test_text_and_searches_can_be_watched(provider):
+    seen = []
+
+    def watch(kind, text):
+        seen.append((kind, text))
+
+    query = {"type": "input_json_delta", "partial_json": '{"query": "jazz slang"}'}
+    search = [
+        {"type": "content_block_start", "content_block": {"type": "server_tool_use"}},
+        {"type": "content_block_delta", "delta": query},
+        {"type": "content_block_stop"},
+    ]
+    provider(search + claude_says("Hello you"))
+    llm_api.ask_api("Hi", CLAUDE, "", (), None, True, watch=watch)
+    assert seen == [("search", "jazz slang"), ("text", "Hell"), ("text", "o you")]
+
+    seen.clear()
+    item = {"type": "web_search_call", "action": {"query": "jazz"}}
+    provider([{"type": "response.output_item.done", "item": item}, *openai_says("Hello")])
+    llm_api.ask_api("Hi", "openai/gpt-5.2", "", (), None, True, watch=watch)
+    assert seen == [("search", "jazz"), ("text", "Hello")]
+
+
+def test_an_error_in_the_stream_is_reported(provider):
+    provider([*claude_says("Hel")[:3], {"type": "error", "error": {"type": "overloaded_error"}}])
+    with pytest.raises(llm_api.ModelError, match="overloaded"):
+        llm_api.ask_api("Hi", CLAUDE, "", (), None, False)
 
 
 def test_key_is_never_sent_for_an_unknown_model(provider):
-    sent = provider({})
+    sent = provider([])
     with pytest.raises(llm_api.ModelError, match="No direct API"):
         llm_api.ask_api("Describe", "opencode-go/kimi-k3.1-pro", "", (), None, False)
     assert not sent

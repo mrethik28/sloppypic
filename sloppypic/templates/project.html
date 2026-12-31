@@ -10,17 +10,18 @@
     <div class="bubble you">
       {% if project.references %}<div class="references">{% for url in project.references %}<img src="{{ url }}" alt="Your reference image {{ loop.index }}">{% endfor %}</div>{% endif %}
       <p>{{ project.request }}</p>
+      {% if project.audience %}<small>For: {{ project.audience }}</small>{% endif %}
       {% if project.style %}<small>Style: {{ project.style | title }}</small>{% endif %}
     </div>
     <div id="thread" class="thread" role="log" aria-live="polite"></div>
-    <div id="typing" class="typing" hidden></div>
+    <div id="live" class="live"></div>
     <p id="notice" class="notice" role="alert" hidden></p>
     </div>
     <form id="steer" class="steer bar" hidden>
-      <label class="visually-hidden" for="note">Note for the designers</label>
+      <label id="to" class="to" for="note">To everyone</label>
       <textarea id="note" rows="1" maxlength="2000" placeholder="Change their course…"></textarea>
       <div class="bar-tools">
-        <label class="tool target">To <select id="target" aria-label="Who gets the note"><option value="team">Everyone</option></select></label>
+        <div id="target" class="target" role="group" aria-label="Who gets the note"></div>
         <button id="pause" class="tool" type="button">Stop</button>
         <button id="say" class="send" type="submit" aria-label="Send note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
@@ -47,6 +48,7 @@
     <p class="easel-title"><strong></strong><span></span></p>
     <ol class="steps"><li>Idea</li><li>Draw</li><li>Review</li></ol>
     <button class="stop" type="button">Stop and steer</button>
+    <p class="easel-now"></p>
     <div class="easel-links"></div>
   </article>
 </template>

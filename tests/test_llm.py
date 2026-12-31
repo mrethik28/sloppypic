@@ -25,7 +25,7 @@ def test_omp_reads_text_structured_data_and_cost(monkeypatch, tmp_path):
         },
     ]
 
-    def execute(command, stop, cwd, env, text=None):
+    def execute(command, stop, cwd, env, text=None, on_line=None):
         assert command[0] == "omp"
         assert command[1] == "-p"
         assert command[2].startswith("@")
@@ -77,11 +77,80 @@ def test_execute_passes_input_and_waits_for_slow_replies(tmp_path):
     assert (done.returncode, done.stdout) == (0, "got hello\n")
 
 
+def test_large_input_and_output_do_not_block(tmp_path):
+    lines = []
+    text = "x" * 3_000_000 + "\n"
+    done = llm._execute(["cat"], None, str(tmp_path), dict(os.environ), text, lines.append)
+    assert done.stdout == text
+    assert lines == [text]
+
+
+def test_claude_stream_is_watched():
+    def event(kind, **data):
+        return json.dumps({"type": "stream_event", "event": {"type": kind, **data}})
+
+    def tool(name):
+        return event("content_block_start", content_block={"type": "tool_use", "name": name})
+
+    def part(text):
+        delta = {"type": "input_json_delta", "partial_json": text}
+        return event("content_block_delta", delta=delta)
+
+    use = {"type": "tool_use", "name": "WebSearch", "input": {"query": "slang"}}
+    lines = [
+        "a warning, not JSON",
+        tool("WebSearch"),
+        part('{"query"'),
+        json.dumps({"type": "assistant", "message": {"content": [use]}}),
+        tool("StructuredOutput"),
+        part('{"title":'),
+        part('"Jazz"}'),
+    ]
+    seen = []
+    on_line = llm._claude_lines(lambda kind, text: seen.append((kind, text)), structured=True)
+    for line in lines:
+        on_line(line)
+    assert seen == [
+        ("search", "slang"),
+        ("restart", ""),
+        ("text", '{"title":'),
+        ("text", '"Jazz"}'),
+    ]
+
+
+def test_omp_stream_is_watched():
+    def update(kind, delta=""):
+        event = {"type": kind, "delta": delta}
+        return json.dumps({"type": "message_update", "assistantMessageEvent": event})
+
+    search = {"type": "tool_execution_start", "toolName": "web_search", "args": {"query": "slang"}}
+    lines = [
+        update("thinking_delta", "private"),
+        update("toolcall_start"),
+        update("toolcall_delta", '{"query":"slang"}'),
+        json.dumps(search),
+        update("toolcall_start"),
+        update("toolcall_delta", '{"da'),
+        update("toolcall_delta", 'ta": {"title":'),
+        update("toolcall_delta", '"Jazz"}}'),
+    ]
+    seen = []
+    on_line = llm._omp_lines(lambda kind, text: seen.append((kind, text)), structured=True)
+    for line in lines:
+        on_line(line)
+    assert seen[:2] == [("search", "slang"), ("restart", "")]
+    assert "".join(text for kind, text in seen if kind == "text") == '{"title":"Jazz"}}'
+
+    seen.clear()
+    llm._omp_lines(lambda kind, text: seen.append((kind, text)), False)(update("text_delta", "Hi"))
+    assert seen == [("text", "Hi")]
+
+
 def test_omp_reports_process_failure(monkeypatch):
     monkeypatch.setattr(
         llm,
         "_execute",
-        lambda *args: subprocess.CompletedProcess(args, 1, stdout="", stderr="bad model"),
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 1, "", "bad model"),
     )
     try:
         llm.ask_omp("Hello", "kimi", "Be exact", (), None, False)

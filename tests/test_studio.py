@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 from sloppypic import llm, pipeline, poster, studio
@@ -8,7 +9,7 @@ TEAM = ["reducer", "storyteller", "typographer"]
 def fake_studio(monkeypatch, broken=""):
     """Runs the real pipeline with canned model replies."""
 
-    def ask(prompt, model, system="", images=(), schema=None, web=False, stop=None):
+    def ask(prompt, model, system="", images=(), schema=None, web=False, stop=None, watch=None):
         if schema is pipeline.RESEARCH:
             data = {
                 "cliches": ["Gold saxophone", "Smoke", "Fedora", "Fourth"],
@@ -73,6 +74,74 @@ def test_failed_designer_hides_provider_errors(monkeypatch, tmp_path):
     result = studio.report(tmp_path)
     assert [member["stage"] for member in result["team"]] == ["failed", "done", "done"]
     assert "secret" not in str(result)
+
+
+def test_partial_json_reads_what_is_written_so_far():
+    whole = {"items": ['a "quoted" one', "b\\c", "é"], "title": "T, {x}"}
+    text = json.dumps(whole)
+    last = {}
+    for end in range(len(text) + 1):
+        now = studio.partial_json(text[:end])
+        assert set(last) <= set(now), text[:end]
+        for item, real in zip(now.get("items", []), whole["items"], strict=False):
+            assert real.startswith(item)
+        last = now
+    assert last == whole
+    assert studio.partial_json("") == studio.partial_json("not json") == {}
+    assert studio.partial_json('Here it is: {"title": "Ja') == {"title": "Ja"}
+
+
+def test_live_output_is_readable_while_it_is_written(tmp_path):
+    path = tmp_path / pipeline.LIVE / "reducer.json"
+    path.parent.mkdir()
+
+    def now(step, *parts, size=0):
+        live = pipeline.Live(path, step, size)
+        live.EVERY = 0
+        for kind, text in parts:
+            live.watch(kind, text)
+        return studio.live(tmp_path)["reducer"]
+
+    idea = now("idea", ("text", '{"considered": ["A sax: too com'), ("text", 'mon"], "title": "Be'))
+    assert (idea["items"], idea["title"]) == (["A sax: too common"], "Be")
+    found = now(
+        "research", ("search", "slang"), ("text", '{"language": ["Cats: people. https://x.y')
+    )
+    assert (found["searches"], found["items"]) == (["slang"], ["Cats: people."])
+    assert now("draw", ("text", "```html\n<!doctype html><style>"))["html"] == ""
+    drawing = now("draw", ("text", "```html\n<!doctype html><body><svg><circle"))
+    assert not drawing["planning"]
+    assert now("draw")["planning"]
+    assert drawing["html"] == "<!doctype html><body><svg><circle"
+    assert now("change", ("text", "x" * 50), size=200)["percent"] == 25
+    again = now("review", ("text", '{"fixes": ["Old'), ("restart", ""), ("text", '{"fixes": ["New'))
+    assert again["items"] == ["New"]
+
+
+def test_feed_sends_only_changes():
+    feed = studio.Feed()
+    drawing = {"a": {"step": "draw", "html": "<body>1"}}
+    assert feed.changes(drawing) == drawing
+    assert feed.changes(drawing) == {}
+    assert feed.changes({"a": {"step": "draw", "html": "<body>12"}}) == {}  # too soon
+    assert feed.changes({}) == {"a": None}
+    assert feed.changes({}) == {}
+
+
+def test_audience_guides_every_step_but_is_not_a_fact_to_print(monkeypatch, tmp_path):
+    fake_studio(monkeypatch)
+    answer, prompts = llm.ask, []
+
+    def ask(prompt, model, **options):
+        prompts.append(prompt)
+        return answer(prompt, model, **options)
+
+    monkeypatch.setattr(llm, "ask", ask)
+    pipeline.make("Jazz", tmp_path, audience="Older neighbours")
+    told = [prompt for prompt in prompts if "Older neighbours" in prompt]
+    assert len(told) == 1 + 3 * 3  # research, then a brief, a fact check and a review each
+    assert all("not text for the poster" in prompt for prompt in told)
+    assert not list((tmp_path / pipeline.LIVE).glob("*.json"))
 
 
 def test_report_before_and_during_a_write(tmp_path):

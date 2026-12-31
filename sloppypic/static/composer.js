@@ -99,6 +99,40 @@
     addFiles(event.dataTransfer.files);
   });
 
+  // Audience
+
+  const audience = $("audience");
+  const audienceMenu = $("audience-menu");
+  const audienceButton = $("audience-button");
+
+  function toggleAudience(open) {
+    audienceMenu.hidden = !open;
+    audienceButton.setAttribute("aria-expanded", String(open));
+    if (open) audience.focus();
+  }
+
+  function showAudience() {
+    $("audience-label").textContent = audience.value.trim() || "Audience";
+  }
+
+  audienceButton.addEventListener("click", () => toggleAudience(audienceMenu.hidden));
+  audience.addEventListener("input", showAudience);
+  audience.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" && event.key !== "Enter") return;
+    event.preventDefault();
+    if (event.isComposing || event.keyCode === 229) return;
+    toggleAudience(false);
+    (event.key === "Enter" ? request : audienceButton).focus();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!event.target.closest(".audience-picker")) toggleAudience(false);
+  });
+  audienceMenu.addEventListener("focusout", (event) => {
+    if (event.relatedTarget && !event.relatedTarget.closest(".audience-picker")) {
+      toggleAudience(false);
+    }
+  });
+
   // Style menu
 
   const chosen = () => menu.querySelector("input:checked");
@@ -154,7 +188,12 @@
   const saveDraft = () =>
     drafts("readwrite", (store) =>
       store.put(
-        { text: request.value, style: chosen().value, files: images.map((item) => item.file) },
+        {
+          text: request.value,
+          style: chosen().value,
+          audience: audience.value,
+          files: images.map((item) => item.file),
+        },
         "waiting",
       ),
     );
@@ -167,6 +206,8 @@
     const style = [...menu.querySelectorAll("input")].find((input) => input.value === draft.style);
     if (style) style.checked = true;
     showStyle();
+    audience.value = draft.audience || "";
+    showAudience();
     refresh();
   }
 
@@ -210,6 +251,7 @@
         body: JSON.stringify({
           request: request.value.trim(),
           style: chosen().value,
+          audience: audience.value.trim(),
           upload_ids: images.map((item) => item.id),
         }),
       });
@@ -233,6 +275,8 @@
   // Restores the button when the browser returns to this page from its cache.
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) sending = false;
+    showStyle();
+    showAudience();
     refresh();
   });
 

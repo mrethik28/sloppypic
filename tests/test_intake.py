@@ -161,6 +161,7 @@ def test_research_receives_reference_images_and_style_preference(tmp_path):
     calls = []
     run = SimpleNamespace(
         wish=lambda who: "A request",
+        quiet=lambda who: None,
         style=pipeline.STYLES[0],
         images=[reference],
         ask=lambda prompt, model, **options: (

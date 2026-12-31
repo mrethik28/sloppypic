@@ -13,20 +13,20 @@
       <label class="visually-hidden" for="request">Describe your poster</label>
       <textarea id="request" rows="2" maxlength="10000" placeholder="A jazz night on 19 January at Hobart Rd. Maybe with an instrument." aria-describedby="composer-hint"></textarea>
       <div class="bar-tools">
-        <button id="attach" class="tool" type="button">
+        <button id="attach" class="tool" type="button" aria-label="Add images">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           <span>Add images</span>
         </button>
         <input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
         <div class="style-picker">
           <button id="style-button" class="tool" type="button" aria-expanded="false" aria-controls="style-menu">
-            <span class="visually-hidden">Art style: </span><span id="style-label">Any style</span>
+            <span class="visually-hidden">Art style: </span><span id="style-label">Style</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
           </button>
           <fieldset id="style-menu" class="style-menu" hidden>
             <legend class="visually-hidden">Art style</legend>
             <label class="style-option">
-              <input type="radio" name="style" value="" data-label="Any style" checked>
+              <input type="radio" name="style" value="" data-label="Style" checked>
               <span class="style-any" aria-hidden="true"><i></i><i></i><i></i></span>
               <span><strong>Any style</strong><small>Each designer chooses a different one</small></span>
             </label>
@@ -38,6 +38,17 @@
             </label>
             {% endfor %}
           </fieldset>
+        </div>
+        <div class="audience-picker">
+          <button id="audience-button" class="tool" type="button" aria-expanded="false" aria-controls="audience-menu">
+            <span class="visually-hidden">Target audience: </span><span id="audience-label">Audience</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </button>
+          <div id="audience-menu" class="popover" hidden>
+            <label for="audience">Who is this poster for?</label>
+            <input id="audience" type="text" maxlength="300" autocomplete="off" placeholder="Families and older neighbours">
+            <p>The designers choose words, ideas and type size for these people.</p>
+          </div>
         </div>
         <button id="send" class="send" type="submit">
           <span>Make posters</span>

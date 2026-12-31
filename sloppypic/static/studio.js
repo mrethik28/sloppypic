@@ -1,8 +1,8 @@
 (() => {
   "use strict";
 
-  const POLL = 2000;
-  const PAUSE = 2200; // time to read one message before the next appears
+  const PAUSE = 500; // between two messages that arrive together
+  const CANVAS = 1080; // width of a poster in its own pixels
   const STEPS = ["idea", "draw", "review"];
   const NOTES = {
     waiting: "Waiting for a turn",
@@ -11,10 +11,20 @@
     review: "Checking the draft",
     failed: "This poster did not finish",
   };
+  const DOING = {
+    research: "Researching",
+    idea: "Thinking of ideas",
+    facts: "Checking the facts",
+    draw: "Drawing",
+    change: "Improving the draft",
+    stranger: "Asking what a passer-by would see",
+    review: "Checking the draft",
+    revise: "Changing the plan for you",
+  };
   const $ = (id) => document.getElementById(id);
   const root = $("studio");
   const thread = $("thread");
-  const typing = $("typing");
+  const livePanel = $("live");
   const status = $("status");
   const notice = $("notice");
   const crew = new Map(
@@ -28,13 +38,16 @@
   let shown = 0;
   let first = true;
   let revealing = false;
-  let timer = 0;
+  const live = new Map(); // what each designer is writing at this moment
+  const rows = new Map(); // their rows under the conversation
 
   // Steering controls
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const steer = $("steer");
   const note = $("note");
   const target = $("target");
+  let chosen = new Set(); // empty means everyone
+  let chosenByHand = false;
   const pause = $("pause");
   const steerError = $("steer-error");
   const asked = new Map(); // designers told to stop or go, until the pipeline confirms it
@@ -48,13 +61,17 @@
     return element;
   }
 
+  function names(ids) {
+    const known = ids.filter((id) => crew.has(id)).map((id) => crew.get(id).name);
+    return known.length ? new Intl.ListFormat("en").format(known) : "everyone";
+  }
+
   // Conversation
 
   function bubble(line) {
     if (line.who === "you") {
       const box = make("div", "bubble you");
-      const to = crew.get(line.to)?.name || "everyone";
-      box.append(make("small", "", `To ${to}`), make("p", "", line.text));
+      box.append(make("small", "", `To ${names([line.to].flat())}`), make("p", "", line.text));
       return box;
     }
     const person = crew.get(line.who);
@@ -111,38 +128,119 @@
     }
     if (shown >= project.messages.length) {
       revealing = false;
-      showTyping();
       return;
     }
     revealing = true;
     add(project.messages[shown], true);
     shown += 1;
-    showTyping();
     window.setTimeout(reveal, PAUSE);
   }
 
-  function working() {
-    if (!isRunning() || project.paused) return [];
-    const next = project.messages[shown];
-    if (next) return crew.has(next.who) ? [next.who] : [];
-    if (!project.team.length) return [...crew.keys()];
-    return project.team.filter((p) => STEPS.includes(p.stage) && !p.paused).map((p) => p.id);
+  // Live output: one row for each designer at work, rewritten as the model writes
+
+  function follow(change) {
+    const talk = thread.parentElement;
+    const atEnd = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 160;
+    change();
+    if (atEnd) talk.scrollTop = talk.scrollHeight;
   }
 
-  function showTyping() {
-    const people = working();
-    const key = people.join();
-    typing.hidden = !people.length;
-    if (typing.dataset.key === key) return;
-    typing.dataset.key = key;
-    typing.replaceChildren(...people.map((id) => crew.get(id).face()));
+  function liveRow(id) {
+    if (rows.has(id)) return rows.get(id);
+    const row = make("div", `line live-line ${id === "team" ? "note" : id}`);
+    if (id !== "team") row.append(crew.get(id).face());
+    const box = make("div", "bubble");
+    const head = make("p", "speaker");
     const dots = make("span", "dots");
     dots.append(make("i"), make("i"), make("i"));
-    const names = people.map((id) => crew.get(id).name);
-    const text = project.team.length
-      ? `${new Intl.ListFormat("en").format(names)} ${names.length > 1 ? "are" : "is"} thinking`
-      : "The designers are reading your request";
-    typing.append(dots, make("span", "typing-text", text));
+    head.append(make("span", "doing"), dots);
+    box.append(head, make("div", "live-text"));
+    row.append(box);
+    livePanel.append(row);
+    rows.set(id, row);
+    return row;
+  }
+
+  function showLive(id) {
+    const now = live.get(id);
+    if (!now) {
+      rows.get(id)?.remove();
+      rows.delete(id);
+      return;
+    }
+    const text = liveRow(id).querySelector(".live-text");
+    const parts = [];
+    for (const query of now.searches || []) parts.push(make("p", "search", `Looked up: ${query}`));
+    if (now.items?.length) {
+      const list = make("ul");
+      for (const item of now.items) list.append(make("li", "", item));
+      parts.push(list);
+    }
+    if (now.title) parts.push(make("p", "idea-title", now.title));
+    if (now.text) parts.push(make("p", "", now.text));
+    text.replaceChildren(...parts);
+  }
+
+  function clock(now) {
+    const seconds = Math.max(0, Math.round((Date.now() - now.started) / 1000));
+    return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  }
+
+  function tick() {
+    for (const [id, now] of live) {
+      const step = now.planning ? "Planning the drawing" : DOING[now.step];
+      const percent = now.percent ? `, about ${now.percent}%` : "";
+      const doing = `${step}${percent} · ${clock(now)}`;
+      const who = crew.get(id)?.name;
+      liveRow(id).querySelector(".doing").textContent = who ? `${who}: ${doing}` : doing;
+      const easel = easels.get(id);
+      if (easel) easel.querySelector(".easel-now").textContent = doing;
+    }
+    for (const [id, easel] of easels) {
+      if (!live.has(id)) easel.querySelector(".easel-now").textContent = "";
+    }
+  }
+
+  function takeLive(changes) {
+    follow(() => {
+      for (const [id, now] of Object.entries(changes)) {
+        if (!now) live.delete(id);
+        else {
+          const same = live.get(id)?.since === now.since;
+          // The page may have been opened in the middle of a step, so use its real start.
+          const started = same ? live.get(id).started : Math.min(Date.now(), now.since * 1000);
+          live.set(id, { ...now, started });
+        }
+        showLive(id);
+        preview(id);
+      }
+      tick();
+    });
+  }
+
+  // A drawing appears while its code is still being written. The frame runs no scripts. The
+  // next look loads behind the current one, so the picture does not flash.
+  function preview(id) {
+    const sheet = easels.get(id)?.querySelector(".sheet");
+    if (!sheet) return;
+    const html = live.get(id)?.html;
+    if (!html) {
+      if (live.get(id)?.step !== "draw") delete sheet.dataset.live;
+      return;
+    }
+    if (sheet.querySelector("iframe.next")) return;
+    sheet.dataset.live = "true";
+    const frame = make("iframe", "next");
+    frame.setAttribute("sandbox", "");
+    frame.setAttribute("aria-hidden", "true");
+    frame.tabIndex = -1;
+    frame.style.transform = `scale(${sheet.clientWidth / CANVAS})`;
+    frame.srcdoc = html;
+    frame.addEventListener("load", () => {
+      frame.classList.remove("next");
+      for (const old of [...sheet.children]) if (old !== frame) old.remove();
+    });
+    sheet.append(frame);
   }
 
   // Posters
@@ -155,7 +253,8 @@
     element.querySelector(".easel-top").prepend(person.face());
     element.querySelector("h2").textContent = person.name;
     element.querySelector(".stop").addEventListener("click", () => {
-      target.value = id;
+      chosen = new Set([id]);
+      chosenByHand = true;
       if (!isPaused(id)) command("pause");
       else showSteer();
       note.focus();
@@ -202,10 +301,26 @@
     });
     const sheet = element.querySelector(".sheet");
     if (poster?.files.png) hang(sheet, poster.files.png, title, poster.files.png);
+    else if (sheet.dataset.live && member.draft === Number(sheet.dataset.draft || 0)) return;
     else if (member.draft) {
+      sheet.dataset.draft = member.draft;
+      delete sheet.dataset.live;
       const url = `${root.dataset.files}${member.id}/v${member.draft}.png`;
       hang(sheet, url, `Draft ${member.draft}: ${title}`);
-    } else sheet.querySelector(".sheet-note").textContent = NOTES[stage] || "";
+    } else {
+      const words = sheet.querySelector(".sheet-note");
+      if (words) words.textContent = NOTES[stage] || "";
+      if (words && member.colors?.length && !sheet.querySelector(".palette")) {
+        // The plan is ready before the drawing: show its real title and colors.
+        const palette = make("div", "palette");
+        for (const color of member.colors) {
+          const stripe = make("i");
+          stripe.style.background = color;
+          palette.append(stripe);
+        }
+        sheet.append(palette);
+      }
+    }
     const links = element.querySelector(".easel-links");
     if (!poster || links.childElementCount) return;
     const edit = make("a", "button", "Edit");
@@ -223,52 +338,84 @@
   // Steering
 
   const said = (id) => (id === "team" ? project.paused : project.team.find((p) => p.id === id)?.paused);
+  const isPaused = (id) => (asked.has(id) ? asked.get(id) : Boolean(said(id)));
+  const reachable = () =>
+    project.team.filter((p) => !["done", "failed"].includes(p.stage)).map((p) => p.id);
 
-  // "Everyone" counts as stopped when nobody is working.
-  function isPaused(id) {
-    if (asked.has(id)) return asked.get(id);
-    if (id !== "team" || !project.team.length) return Boolean(said(id));
-    const working = project.team.filter((p) => STEPS.includes(p.stage));
-    return working.length > 0 && working.every((p) => isPaused(p.id));
+  // Before the team is chosen, a note can only go to everyone.
+  function receivers() {
+    const ids = reachable();
+    if (!project.team.length) return ["team"];
+    const picked = ids.filter((id) => chosen.has(id));
+    return picked.length ? picked : ids;
+  }
+
+  // "Storyteller, make it bigger" goes to the Storyteller only. A choice by hand wins.
+  function readNames() {
+    if (chosenByHand) return;
+    const text = note.value.toLowerCase();
+    const unclear = /\b(everyone|everybody|all of you|except|but not|other than)\b/.test(text);
+    const named = reachable().filter((id) => new RegExp(`\\b${id}(s|'s|’s)?\\b`).test(text));
+    chosen = new Set(unclear ? [] : named);
+  }
+
+  function pick(id) {
+    const ids = reachable();
+    const all = receivers().length === ids.length;
+    if (all && ids.length > 1) chosen = new Set([id]);
+    else if (chosen.has(id)) chosen.delete(id);
+    else chosen.add(id);
+    chosenByHand = chosen.size > 0;
+    showSteer();
+    note.focus();
   }
 
   function showSteer() {
     steer.hidden = !isRunning();
     if (steer.hidden) return;
-    const working = project.team.filter((p) => !["done", "failed"].includes(p.stage));
-    const ids = ["team", ...working.map((p) => p.id)];
-    if ([...target.options].map((option) => option.value).join() !== ids.join()) {
-      const before = target.value;
+    const ids = reachable();
+    if ([...target.children].map((face) => face.dataset.id).join() !== ids.join()) {
       target.replaceChildren(
-        ...ids.map((id) => new Option(crew.get(id)?.name || "Everyone", id)),
+        ...ids.map((id) => {
+          const face = make("button", `face ${id}`);
+          face.type = "button";
+          face.dataset.id = id;
+          face.title = crew.get(id).name;
+          face.setAttribute("aria-label", crew.get(id).name);
+          face.append(crew.get(id).face());
+          face.addEventListener("click", () => pick(id));
+          return face;
+        }),
       );
-      target.value = ids.includes(before) ? before : "team";
     }
-    const stopped = isPaused(target.value);
+    const to = receivers();
+    const everyone = to[0] === "team" || (to.length === ids.length && to.length > 1);
+    for (const face of target.children) {
+      face.setAttribute("aria-pressed", String(to.includes(face.dataset.id)));
+    }
+    $("to").textContent = `To ${everyone ? "everyone" : names(to)}`;
+    const stopped = to.every(isPaused);
     pause.textContent = stopped ? "Carry on" : "Stop";
-    note.placeholder = stopped ? "What should change?" : "Change their course…";
-    $("say").disabled = !note.value.trim();
+    note.placeholder = stopped ? "What should change?" : "Name a designer, or tell everyone";
+    $("say").disabled = !note.value.trim() || !to.length;
   }
 
   async function command(action, text = "") {
-    const persona = target.value;
+    const personas = receivers();
     steerError.hidden = true;
-    if (persona === "team") project.team.forEach((p) => asked.set(p.id, action === "pause"));
-    asked.set(persona, action === "pause");
+    for (const id of personas) asked.set(id, action === "pause");
     project.team.forEach(drawEasel);
     showSteer();
     try {
       const response = await fetch(`${root.dataset.url}/steer`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ persona, action, text }),
+        body: JSON.stringify({ personas, action, text }),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error(typeof body.detail === "string" ? body.detail : "The note was not sent.");
       }
-      window.clearTimeout(timer);
-      timer = window.setTimeout(load, 1000);
       return true;
     } catch (error) {
       asked.clear();
@@ -295,17 +442,18 @@
     if (!text) return;
     note.value = "";
     if (!(await command("say", text))) note.value = text;
+    else if (!chosenByHand) chosen = new Set();
     showSteer();
   });
   pause.addEventListener("click", () => {
-    const stopped = isPaused(target.value);
+    const stopped = receivers().every(isPaused);
     command(stopped ? "resume" : "pause");
     if (!stopped) note.focus();
   });
-  target.addEventListener("change", showSteer);
   note.addEventListener("input", () => {
     note.style.height = "auto";
     note.style.height = `${note.scrollHeight}px`;
+    readNames();
     showSteer();
   });
   note.addEventListener("keydown", (event) => {
@@ -329,7 +477,7 @@
     }
     team.forEach(drawEasel);
     const ready = project.posters.length;
-    if (project.status === "queued") status.textContent = "In the queue. Work starts soon.";
+    if (project.status === "queued") status.textContent = "The designers are coming in…";
     else if (!running) status.textContent = ready ? `${ready} of ${team.length} posters ready` : "";
     else if (!team.length) status.textContent = "Research comes first: wordplay, symbols and clichés.";
     else status.textContent = `${ready} of ${team.length} posters ready. You can leave and come back.`;
@@ -343,23 +491,29 @@
       shown = project.messages.length;
     }
     if (!revealing) reveal();
-    return running;
+    if (running) return;
+    live.clear();
+    [...rows.keys()].forEach(showLive);
+    tick();
   }
 
-  async function load() {
-    let wait = POLL;
-    try {
-      const response = await fetch(root.dataset.url, { headers: { Accept: "application/json" } });
-      if (!response.ok) throw new Error("status");
-      project = await response.json();
-      if (!render()) return;
-    } catch {
-      status.textContent = "Connection lost. Trying again.";
-      wait = POLL * 2;
+  // The browser reconnects by itself after a lost connection. The server then starts over,
+  // so old live rows go away first.
+  const stream = new EventSource(`${root.dataset.url}/stream`);
+  stream.addEventListener("open", () => {
+    for (const id of [...live.keys()]) {
+      live.delete(id);
+      showLive(id);
     }
-    window.clearTimeout(timer);
-    timer = window.setTimeout(load, wait);
-  }
-
-  load();
+  });
+  stream.addEventListener("project", (event) => {
+    project = JSON.parse(event.data);
+    follow(render);
+    if (!isRunning()) stream.close();
+  });
+  stream.addEventListener("live", (event) => takeLive(JSON.parse(event.data)));
+  stream.addEventListener("error", () => {
+    if (!project || isRunning()) status.textContent = "Connection lost. Trying again.";
+  });
+  window.setInterval(tick, 1000);
 })();

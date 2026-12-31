@@ -343,22 +343,24 @@ def test_steering_reaches_the_run_folder_and_is_validated(client_factory):
     def steer(user_id=1, csrf="test-token", **body):
         return client.post(
             f"/api/projects/{project_id}/steer",
-            json={"persona": "reducer", "action": "say", "text": "Add a cat", **body},
+            json={"personas": ["reducer"], "action": "say", "text": "Add a cat", **body},
             headers={"X-User-Id": str(user_id), "X-CSRF-Token": csrf},
         ).status_code
 
     assert steer(action="pause", text="") == 202
     assert steer(text="Add a cat\nand a dog") == 202
-    assert steer(persona="team") == 202
+    assert steer(personas=["team"]) == 202
     assert steer(text="  ") == 400
     assert steer(text="x" * 2001) == 422
     assert steer(action="delete") == 422
-    assert steer(persona="storyteller") == 409
-    assert steer(persona="../reducer") == 409
+    assert steer(personas=["storyteller"]) == 409
+    assert steer(personas=["reducer", "storyteller"]) == 409
+    assert steer(personas=[]) == 422
+    assert steer(personas=["../reducer"]) == 409
     assert steer(user_id=2) == 404
     assert steer(csrf="wrong") == 403
     lines = [json.loads(x) for x in (folders[0] / "steering.jsonl").read_text().splitlines()]
-    assert [(x["persona"], x["action"]) for x in lines] == [
+    assert [(*x["personas"], x["action"]) for x in lines] == [
         ("reducer", "pause"),
         ("reducer", "say"),
         ("team", "say"),
@@ -407,3 +409,47 @@ def test_restart_ends_unfinished_jobs(client_factory, tmp_path):
         connection.execute("UPDATE projects SET status = 'running'")
     second = client_factory(lambda *args, **kwargs: SimpleNamespace(returncode=0))
     assert "restarted" in wait_for(second, project_id, "failed")["error"]
+
+
+def test_audience_is_stored_and_passed_on(client_factory):
+    commands = []
+
+    def runner(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    response = post(client, audience="  --Families & kids ")
+    assert response.json()["audience"] == "--Families & kids"
+    wait_for(client, response.json()["id"], "complete")
+    assert "--audience=--Families & kids" in commands[0]
+    assert post(client, audience="x" * 301).status_code == 422
+
+
+def test_stream_follows_the_job_to_its_end(client_factory):
+    def runner(command, **kwargs):
+        live = Path(command[command.index("--out") + 1]) / "live"
+        live.mkdir()
+        state = {
+            "step": "stranger",
+            "size": 0,
+            "since": 1.0,
+            "text": "I see a horn",
+            "searches": [],
+        }
+        (live / "reducer.json").write_text(json.dumps(state))
+        time.sleep(1.2)
+        (live / "reducer.json").unlink()
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    url = f"/api/projects/{post(client).json()['id']}/stream"
+    assert client.get(url, headers={"X-User-Id": "2"}).status_code == 404
+    assert client.get(url).status_code == 401
+    response = client.get(url, headers={"X-User-Id": "1"})
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [part.split("\n") for part in response.text.strip().split("\n\n")]
+    states = [json.loads(e[1][6:])["status"] for e in events if e[0] == "event: project"]
+    assert states[-1] == "complete"
+    lives = [json.loads(e[1][6:]) for e in events if e[0] == "event: live"]
+    assert lives[0]["reducer"]["text"] == "I see a horn"

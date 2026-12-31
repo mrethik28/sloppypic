@@ -18,6 +18,7 @@ STYLES = sorted(path.stem for path in (PROMPTS / "styles").glob("*.md"))
 EVENTS = "events.jsonl"
 STEERING = "steering.jsonl"
 TEAM = "team"  # a steering line for every designer
+LIVE = "live"  # a folder with what each designer is writing right now
 PAUSE_LIMIT = 180  # seconds a stopped designer waits before carrying on
 POLISH_ROUNDS = 2
 FIX_ROUNDS = 2
@@ -141,6 +142,36 @@ def json_lines(path: Path) -> list[dict]:
     return [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines()]
 
 
+class Live:
+    """Keeps the newest model output of one designer in a small file for the studio page."""
+
+    EVERY = 0.3  # seconds between writes
+
+    def __init__(self, path: Path, step: str, size: int) -> None:
+        self.path = path
+        self.state = {"step": step, "size": size, "since": time.time(), "text": "", "searches": []}
+        self.written = 0.0
+        self.write()
+
+    def watch(self, kind: str, text: str) -> None:
+        if kind == "text":
+            self.state["text"] += text
+        elif kind == "restart":
+            self.state["text"] = ""
+        elif text:
+            self.state["searches"].append(text)
+        if time.monotonic() - self.written >= self.EVERY:
+            self.write()
+
+    def write(self) -> None:
+        self.written = time.monotonic()
+        self.path.parent.mkdir(exist_ok=True)
+        # Replaced in one move, so a reader never sees half a file.
+        part = self.path.with_suffix(".part")
+        part.write_text(json.dumps(self.state, ensure_ascii=False))
+        part.replace(self.path)
+
+
 class Steered(Exception):
     """The client stopped a designer and asked for something else."""
 
@@ -156,6 +187,7 @@ class Run:
     fixes: int = FIX_ROUNDS
     images: list[Path] = field(default_factory=list)
     style: str = ""
+    audience: str = ""
     cost: float = 0.0
     started: float = field(default_factory=time.monotonic)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -172,13 +204,22 @@ class Run:
         with self._lock, (self.out / EVENTS).open("a") as file:
             file.write(line + "\n")
 
-    def ask(self, prompt: str, model: str, who: str = "", **options) -> llm.Reply:
-        """Asks a model on behalf of a designer, whom the client can stop at any time."""
+    def quiet(self, who: str) -> None:
+        """Clears a designer's live output."""
+        (self.out / LIVE / f"{who}.json").unlink(missing_ok=True)
+
+    def ask(
+        self, prompt: str, model: str, who: str = "", step: str = "", size: int = 0, **options
+    ) -> llm.Reply:
+        """Asks a model on behalf of a designer, whom the client can watch and stop."""
         if who:
             options["stop"] = lambda: self._pending(who)
         retried = False
         while True:
             self.heed(who)
+            if who:
+                live = Live(self.out / LIVE / f"{who}.json", step, size)
+                options["watch"] = live.watch
             try:
                 reply = llm.ask(prompt, model, **options)
                 break
@@ -194,14 +235,19 @@ class Run:
         return reply
 
     def wish(self, who: str) -> str:
-        """The request, with everything the client added for this designer."""
-        notes = self._notes.get(TEAM, []) + self._notes.get(who, [])
-        if not notes:
-            return self.request
-        return (
-            f"{self.request}\n\nThe client added this later. "
-            f"It overrides anything it conflicts with:\n{bullets(notes)}"
-        )
+        """The request, with its audience and everything the client added for this designer."""
+        parts = [self.request]
+        if self.audience:
+            parts.append(
+                f"Target audience: {self.audience}\nChoose the idea, language, references, tone "
+                "and type size for these readers. This is guidance, not text for the poster."
+            )
+        if notes := self._notes.get(TEAM, []) + self._notes.get(who, []):
+            parts.append(
+                "The client added this later. "
+                f"It overrides anything it conflicts with:\n{bullets(notes)}"
+            )
+        return "\n\n".join(parts)
 
     def heed(self, who: str) -> None:
         """Waits while this designer is stopped. Raises Steered if the client left a note."""
@@ -214,11 +260,12 @@ class Run:
                 paused = line["action"] == "pause"
                 if line["action"] == "say":
                     notes.append(line["text"])
-                    self.tell("steered", who, id=line["id"], text=line["text"], to=line["persona"])
+                    self.tell("steered", who, id=line["id"], text=line["text"], to=line["personas"])
             late = time.monotonic() > deadline
             if not paused or late:
                 break
             if not told:
+                self.quiet(who)
                 self.tell("paused", who)
                 told = True
             time.sleep(0.3)
@@ -234,7 +281,7 @@ class Run:
         start = self._read.get(who, self._read.get(TEAM, 0))
         if mark:
             self._read[who] = len(lines)
-        return [line for line in lines[start:] if line["persona"] in (who, TEAM)]
+        return [line for line in lines[start:] if {who, TEAM} & set(line["personas"])]
 
     def _pending(self, who: str) -> bool:
         return bool(self._unread(who))
@@ -275,7 +322,11 @@ def find_out(run: Run) -> dict:
             "Describe useful visual facts from them; do not assume they are layouts to copy.\n"
         )
     images = tuple(run.images)
-    return run.ask(prompt, llm.OPUS, who=TEAM, schema=RESEARCH, web=True, images=images).data
+    found = run.ask(
+        prompt, llm.OPUS, who=TEAM, step="research", schema=RESEARCH, web=True, images=images
+    ).data
+    run.quiet(TEAM)
+    return found
 
 
 def style_catalog(names: list[str]) -> str:
@@ -328,9 +379,12 @@ def checked_brief(run: Run, label: str, prompt_name: str, schema: dict, **values
     problems = ""
     for _ in range(2):
         prompt = fill(prompt_name, request=run.wish(label), problems=problems, **values)
-        brief = run.ask(prompt, llm.OPUS, who=label, schema=schema).data
+        step = "revise" if prompt_name == "revise" else "idea"
+        brief = run.ask(prompt, llm.OPUS, who=label, step=step, schema=schema).data
         facts = fill("facts", request=run.wish(label), text=bullets(brief["text"]))
-        found = run.ask(facts, llm.SONNET, who=label, schema=PROBLEMS).data["problems"]
+        found = run.ask(facts, llm.SONNET, who=label, step="facts", schema=PROBLEMS).data[
+            "problems"
+        ]
         if not found:
             break
         run.log(f"{label}: brief has fact problems: {'; '.join(found)}")
@@ -400,9 +454,14 @@ def produce(
     system = f"{(PROMPTS / 'builder.md').read_text()}\n# How you must draw it\n{style}\n"
     count = len(list(folder.glob("v*.html")))
 
-    def draw(prompt: str, *images: Path) -> tuple[Path, poster.Render] | None:
+    def draw(
+        prompt: str, *images: Path, old: Path | None = None
+    ) -> tuple[Path, poster.Render] | None:
         nonlocal count
-        reply = run.ask(prompt, llm.SONNET, who=name, system=system, images=images).text
+        step, size = ("change", old.stat().st_size) if old else ("draw", 0)
+        reply = run.ask(
+            prompt, llm.SONNET, who=name, step=step, size=size, system=system, images=images
+        ).text
         html = html_from(reply)
         if html is None:
             if reply.strip().strip(".").upper() == "DONE":
@@ -418,7 +477,7 @@ def produce(
 
     if draft:
         fixes = fill("fix", brief=text, fixes=bullets(notes), html=draft.read_text())
-        path, shot = draw(fixes, draft.with_suffix(".png")) or (
+        path, shot = draw(fixes, draft.with_suffix(".png"), old=draft) or (
             draft,
             poster.render(draft, brief["text"]),
         )
@@ -426,7 +485,7 @@ def produce(
         path, shot = draw(f"# Brief\n{text}")
     for _ in range(1 if draft else POLISH_ROUNDS):
         prompt = fill("polish", brief=text, issues=bullets(shot.issues), html=path.read_text())
-        better = draw(prompt, shot.png)
+        better = draw(prompt, shot.png, old=path)
         if better is None:
             break
         path, shot = better
@@ -434,7 +493,8 @@ def produce(
     previous, reviews = None, []
     for round_ in range(run.fixes + 1):
         run.tell("reviewing", name)
-        stranger = run.ask(fill("stranger"), llm.SONNET, who=name, images=(shot.png,)).text
+        look = fill("stranger")
+        stranger = run.ask(look, llm.SONNET, who=name, step="stranger", images=(shot.png,)).text
         images = "The only image is the poster."
         if previous:
             images = "The first image is the previous version. The second is the latest."
@@ -448,7 +508,9 @@ def produce(
             images=images,
         )
         shots = (previous[1].png, shot.png) if previous else (shot.png,)
-        verdict = run.ask(prompt, llm.OPUS, who=name, images=shots, schema=REVIEW).data
+        verdict = run.ask(
+            prompt, llm.OPUS, who=name, step="review", images=shots, schema=REVIEW
+        ).data
         reviews.append({"version": path.stem, "stranger": stranger, **verdict})
         run.log(f"{name}: {path.stem} {'approved' if verdict['approve'] else 'needs fixes'}")
         run.tell("reviewed", name, approve=verdict["approve"], fixes=verdict["fixes"])
@@ -463,7 +525,9 @@ def produce(
         if round_ == run.fixes or (verdict["approve"] and not shot.issues):
             break
         fixes = bullets(shot.issues + verdict["fixes"])
-        changed = draw(fill("fix", brief=text, fixes=fixes, html=path.read_text()), shot.png)
+        changed = draw(
+            fill("fix", brief=text, fixes=fixes, html=path.read_text()), shot.png, old=path
+        )
         if changed is None:
             break
         previous, (path, shot) = (path, shot), changed
@@ -486,11 +550,14 @@ def make(
     fixes: int = FIX_ROUNDS,
     images: list[Path] | None = None,
     style: str = "",
+    audience: str = "",
 ) -> list[dict]:
     if style and style not in STYLES:
         raise ValueError(f"Unknown style: {style}")
     out.mkdir(parents=True, exist_ok=True)
-    run = Run(request.strip(), out, fixes, images=list(images or []), style=style)
+    run = Run(
+        request.strip(), out, fixes, images=list(images or []), style=style, audience=audience
+    )
     (out / "request.txt").write_text(run.request + "\n")
     (out / EVENTS).unlink(missing_ok=True)
     run.log("researching")
@@ -508,6 +575,8 @@ def make(
             run.log(f"{name}: failed: {error}")
             run.tell("failed", name)
             return {"title": brief["title"], "error": str(error)}
+        finally:
+            run.quiet(name)
 
     # Each designer must know the ideas before it, but drawing can start at once.
     briefs, posters = [], []

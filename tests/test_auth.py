@@ -82,7 +82,10 @@ def test_wrong_password_and_duplicate_registration_are_rejected(client):
 def test_tampered_session_is_not_accepted(client):
     register(client)
     cookie = client.cookies.get("sloppypic_session")
-    client.cookies.set("sloppypic_session", cookie[:-1] + ("A" if cookie[-1] != "A" else "B"))
+    # Not the last character: it holds spare bits, so another letter can mean the same signature.
+    body, signature = cookie.rsplit(".", 1)
+    signature = ("A" if signature[0] != "A" else "B") + signature[1:]
+    client.cookies.set("sloppypic_session", f"{body}.{signature}")
     response = client.get("/settings")
     assert response.status_code == 401
 
@@ -152,7 +155,7 @@ def test_api_key_is_encrypted_replaced_and_cleared(client):
     response = client.post(
         "/settings",
         data={
-            "model": "opencode",
+            "model": "codex",
             "auth_method": "api_key",
             "api_key": secret,
             "csrf": token,
@@ -168,8 +171,8 @@ def test_api_key_is_encrypted_replaced_and_cleared(client):
     assert secret not in row["encrypted_api_key"]
     user = auth._user_from_row(row)
     assert user.model_environment() == {
-        "SLOPPYPIC_BACKEND": "omp",
-        "SLOPPYPIC_MODEL": "opencode-go/kimi-k3.1-pro",
+        "SLOPPYPIC_BACKEND": "api",
+        "SLOPPYPIC_MODEL": "openai/gpt-5.2",
         "SLOPPYPIC_API_KEY": secret,
     }
 
@@ -214,3 +217,134 @@ def test_api_key_encryption_detects_tampering(client):
     tampered = __import__("base64").urlsafe_b64encode(payload).decode("ascii")
     with pytest.raises(ValueError, match="Invalid encrypted API key"):
         auth._decrypt_api_key(tampered)
+
+
+def start_google(client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-client")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-secret")
+    response = client.get("/auth/google", follow_redirects=False)
+    assert response.status_code == 303
+    from urllib.parse import parse_qs, urlparse
+
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["redirect_uri"] == ["http://testserver/auth/google/callback"]
+    return query["state"][0]
+
+
+def google_claims(*args):
+    return {
+        "sub": "google-user-123",
+        "email": EMAIL,
+        "email_verified": True,
+        "name": "Google Artist",
+    }
+
+
+def test_google_creates_account_with_pkce_and_signed_state(client, monkeypatch):
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    response = client.get(
+        f"/auth/google/callback?code=test-code&state={state}", follow_redirects=False
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/settings"
+    assert client.get("/settings").status_code == 200
+    with auth.connect() as connection:
+        row = connection.execute("SELECT * FROM users").fetchone()
+    assert row["google_sub"] == "google-user-123"
+    assert row["password_hash"] == ""
+
+
+def test_google_does_not_take_over_a_password_account(client, monkeypatch):
+    register(client)
+    client.cookies.clear()
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    response = client.get(f"/auth/google/callback?code=test-code&state={state}")
+    assert "already has a password account" in response.text
+    assert client.get("/settings").status_code == 401
+    with auth.connect() as connection:
+        assert connection.execute("SELECT google_sub FROM users").fetchone()[0] is None
+
+
+def test_claude_key_keeps_the_pipeline_model_split(client):
+    register(client)
+    client.post(
+        "/settings",
+        data={
+            "model": "claude",
+            "auth_method": "api_key",
+            "api_key": "user-key",
+            "csrf": csrf_from(client.get("/settings")),
+        },
+    )
+    with auth.connect() as connection:
+        row = connection.execute("SELECT * FROM users").fetchone()
+    assert auth._user_from_row(row).model_environment() == {
+        "SLOPPYPIC_BACKEND": "api",
+        "SLOPPYPIC_API_KEY": "user-key",
+    }
+
+
+def test_google_links_the_signed_in_account(client, monkeypatch):
+    register(client)
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    client.get(f"/auth/google/callback?code=test-code&state={state}")
+    with auth.connect() as connection:
+        rows = connection.execute("SELECT * FROM users").fetchall()
+    assert len(rows) == 1
+    assert rows[0]["google_sub"] == "google-user-123"
+    assert auth._password_matches(PASSWORD, rows[0]["password_hash"])
+
+
+def test_google_rejects_bad_state_and_unverified_email(client, monkeypatch):
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(auth, "_exchange_google_code", google_claims)
+    client.get("/auth/google/callback?code=test-code&state=wrong-state")
+    assert client.get("/settings").status_code == 401
+
+    state = start_google(client, monkeypatch)
+    monkeypatch.setattr(
+        auth, "_exchange_google_code", lambda *args: {**google_claims(), "email_verified": False}
+    )
+    client.get(f"/auth/google/callback?code=test-code&state={state}")
+    assert client.get("/settings").status_code == 401
+    with auth.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def test_opencode_keys_are_rejected_and_hidden_when_hosted(client, monkeypatch):
+    register(client)
+    page = client.get("/settings")
+    assert "OpenCode" in page.text
+    response = client.post(
+        "/settings",
+        data={
+            "model": "opencode",
+            "auth_method": "api_key",
+            "api_key": "user-key",
+            "csrf": csrf_from(page),
+        },
+    )
+    assert response.status_code == 400
+    with auth.connect() as connection:
+        assert not connection.execute("SELECT encrypted_api_key FROM users").fetchone()[0]
+    monkeypatch.setenv("SLOPPYPIC_BYOK_ONLY", "1")
+    assert "OpenCode" not in client.get("/settings").text
+
+
+def test_byok_only_rejects_subscription_access(client, monkeypatch):
+    monkeypatch.setenv("SLOPPYPIC_BYOK_ONLY", "1")
+    register(client)
+    token = csrf_from(client.get("/settings"))
+    response = client.post(
+        "/settings",
+        data={"model": "claude", "auth_method": "subscription", "csrf": token},
+    )
+    assert response.status_code == 400
+    with auth.connect() as connection:
+        row = connection.execute("SELECT * FROM users").fetchone()
+    with pytest.raises(ValueError, match="requires your own API key"):
+        auth._user_from_row(row).model_environment()

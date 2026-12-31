@@ -1,91 +1,30 @@
 {% extends "base.html" %}
+{% from "_personas.html" import avatar %}
 {% block title %}{{ project.request[:60] }} · SloppyPic{% endblock %}
+{% block scripts %}<script src="/static/studio.js" defer></script>{% endblock %}
+{% block status %}<p id="status" class="status" role="status"></p>{% endblock %}
 {% block content %}
-<section id="project" data-status-url="/api/projects/{{ project.id }}">
-  <div class="heading-row">
-    <div>
-      <a class="back-link" href="/">← All projects</a>
-      <p class="eyebrow">Poster request</p>
-      <h1>{{ project.request }}</h1>
-      {% if project.style %}<p class="style-note">Style: {{ project.style }}</p>{% endif %}
-    </div>
-    <span id="status" class="status status-{{ project.status }}">{{ project.status }}</span>
-  </div>
-  <p id="progress" class="progress" role="status">Preparing your posters. You can leave this page and come back any time.</p>
-  <p id="error" class="error" role="alert" hidden></p>
-  <section id="gallery" class="gallery" aria-label="Finished posters"></section>
-  <template id="poster-template">
-    <article class="poster-card">
-      <a class="poster-preview"><img alt=""></a>
-      <div class="poster-details">
-        <h2></h2>
-        <p class="poster-styles"></p>
-        <div class="poster-links"></div>
-        <a class="button secondary edit-link">Edit poster</a>
+<div id="studio" class="studio" data-url="/api/projects/{{ project.id }}" data-files="/api/projects/{{ project.id }}/files/">
+  <h1 class="visually-hidden">{{ project.request }}</h1>
+  <div id="wall" class="hall"></div>
+  <section class="side" aria-label="Designers and chat">
+    <div id="side-top" class="side-top"></div>
+    <p id="problem" class="notice" role="alert" hidden></p>
+    <div id="thread" class="chat" role="log" aria-label="Chat" hidden></div>
+    <p id="notice" class="notice" role="alert" hidden></p>
+    <form id="bar" class="bar" hidden>
+      <div id="tag" class="tag" hidden><img alt=""><span id="tag-text"></span>
+        <button id="untag" class="round light" type="button" aria-label="Chat in general instead"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <textarea id="note" rows="1" maxlength="2000" aria-label="Message"></textarea>
+      <div class="bar-tools">
+        <button id="stop" class="tool" type="button" hidden>Stop</button>
+        <button id="send" class="send" aria-label="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
       </div>
-    </article>
-  </template>
-</section>
-<script>
-(() => {
-  const root = document.getElementById('project');
-  const statusLabel = document.getElementById('status');
-  const progress = document.getElementById('progress');
-  const error = document.getElementById('error');
-  const gallery = document.getElementById('gallery');
-  const template = document.getElementById('poster-template');
-  let timer;
-
-  function render(project) {
-    statusLabel.textContent = project.status;
-    statusLabel.className = `status status-${project.status}`;
-    progress.hidden = project.status === 'complete' || project.status === 'failed';
-    error.hidden = !project.error;
-    error.textContent = project.error;
-    if (project.status !== 'complete') {
-      timer = window.setTimeout(load, 2000);
-      return;
-    }
-    progress.textContent = '';
-    gallery.replaceChildren();
-    for (const poster of project.posters) {
-      const card = template.content.cloneNode(true);
-      const image = card.querySelector('img');
-      image.src = poster.files.png || poster.files.pdf || poster.files.html;
-      image.alt = poster.title;
-      card.querySelector('.poster-preview').href = poster.files.html || poster.files.png;
-      card.querySelector('h2').textContent = poster.title;
-      card.querySelector('.poster-styles').textContent = poster.styles.join(' + ');
-      const links = card.querySelector('.poster-links');
-      for (const kind of ['html', 'png', 'pdf']) {
-        if (!poster.files[kind]) continue;
-        const link = document.createElement('a');
-        link.href = poster.files[kind];
-        link.textContent = kind.toUpperCase();
-        links.append(link);
-      }
-      card.querySelector('.edit-link').href = poster.edit_url;
-      gallery.append(card);
-    }
-    if (!project.posters.length) {
-      progress.hidden = false;
-      progress.textContent = 'The job finished, but no complete posters were produced.';
-    }
-  }
-
-  async function load() {
-    window.clearTimeout(timer);
-    try {
-      const response = await fetch(root.dataset.statusUrl, {headers: {'Accept': 'application/json'}});
-      if (!response.ok) throw new Error('status');
-      render(await response.json());
-    } catch (_) {
-      progress.hidden = false;
-      progress.textContent = 'Reconnecting to check your poster status…';
-      timer = window.setTimeout(load, 4000);
-    }
-  }
-  load();
-})();
-</script>
+    </form>
+  </section>
+</div>
+{% for designer in designers %}
+<template data-designer="{{ designer.id }}" data-name="{{ designer.name }}" data-role="{{ designer.role }}" data-line="{{ designer.line }}">{{ avatar(designer.id) }}</template>
+{% endfor %}
+<template data-designer="host" data-name="The Host">{{ avatar("host") }}</template>
 {% endblock %}

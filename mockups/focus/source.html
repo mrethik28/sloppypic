@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SloppyPic focus mockup</title>
+<link rel="stylesheet" href="../../sloppypic/static/fonts.css">
+<link rel="stylesheet" href="../../sloppypic/static/app.css">
+<style>
+body { height: 100dvh; overflow: hidden; }
+.site-header { background: var(--wall); }
+.who { position: relative; }
+.who > button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--wall-light); }
+.who > button:hover { background: #2a6d56; }
+.who svg { width: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.menu { position: absolute; z-index: 9; right: 0; top: calc(100% + 8px); min-width: 210px; padding: 8px; border-radius: 14px; background: #fff; color: var(--ink); box-shadow: 0 18px 50px rgb(4 24 17 / 45%); }
+.menu button { display: block; width: 100%; min-height: 44px; padding: 0 12px; border: 0; border-radius: 8px; background: none; text-align: left; font-weight: 600; }
+.menu button:hover { background: #eef3ef; }
+.site-header nav { align-items: center; }
+
+.room { display: grid; grid-template-columns: minmax(0, 1fr) 420px; height: calc(100dvh - 69px); }
+.gallery { display: flex; flex-direction: column; min-height: 0; padding: 20px 36px 24px var(--gutter); overflow: auto; background: var(--wall-deep); }
+.gallery-top { display: flex; align-items: center; gap: 16px; min-height: 44px; margin-bottom: 12px; color: var(--chalk-soft); font-weight: 600; }
+.quiet { min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--wall-light); font-weight: 600; }
+.quiet:hover { background: #2a6d56; }
+.time { font-variant-numeric: tabular-nums; font-weight: 400; }
+
+.frames { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px clamp(14px, 2vw, 28px); }
+.frame { min-width: 0; }
+.frame .pick { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; }
+.frame .top { display: flex; justify-content: center; }
+.frame .top .avatar { width: 84px; margin-bottom: -6px; transition: width .2s; }
+.frame .sheet { transition: transform .2s var(--ease); }
+.frame .pick:hover .sheet { transform: translateY(-4px); }
+.frame .caption { margin-top: 10px; font-weight: 700; }
+.frame .caption small { display: block; color: var(--chalk-soft); font-size: .9375rem; font-weight: 400; }
+.sheet .badge { position: absolute; left: 12px; bottom: 12px; padding: 4px 10px; border-radius: 8px; background: var(--ink); color: #fff; font-size: .875rem; font-weight: 600; }
+.sheet.busy img { opacity: .55; }
+
+.focused .frames { grid-template-columns: minmax(0, 1fr) 128px; grid-template-rows: auto auto 1fr; align-items: start; }
+.focused .frame.on { grid-area: 1 / 1 / 4 / 2; justify-self: center; width: min(100%, calc((100dvh - 330px) * .8)); min-width: 260px; }
+.focused .frame.on .pick { cursor: default; }
+.focused .frame.on .pick:hover .sheet { transform: none; }
+.focused .frame:not(.on) .top .avatar { width: 46px; }
+.focused .frame:not(.on) .caption { font-size: .8125rem; }
+.focused .frame:not(.on) .caption small { display: none; }
+.focused .frame.on .caption { display: none; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.turner { display: flex; align-items: center; gap: 4px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.arrow { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 10px; background: none; color: inherit; }
+.arrow:hover:not(:disabled) { background: rgb(128 160 145 / 25%); }
+.arrow:disabled { opacity: .3; }
+.arrow svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.does { display: flex; gap: 8px; position: relative; }
+.does .menu { top: auto; bottom: calc(100% + 8px); min-width: 130px; }
+
+.side { position: relative; display: flex; flex-direction: column; min-height: 0; background: var(--wall); }
+.tabs { display: flex; gap: 6px; padding: 14px 20px 10px; }
+.tab { display: grid; place-items: center; height: 48px; min-width: 52px; padding: 0 12px; border: 0; border-radius: 12px; background: none; font-weight: 700; }
+.tab .avatar { width: 30px; }
+.tab:hover { background: var(--wall-light); }
+.tab[aria-selected="true"] { background: var(--wall-light); box-shadow: inset 0 -4px 0 var(--sun); }
+.flow { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 6px 20px 20px; overflow-y: auto; }
+.ask-line { color: var(--chalk-soft); font-size: .9375rem; }
+.ask-line b { color: var(--chalk); }
+.ask-line button { padding: 6px 2px; border: 0; background: none; color: var(--chalk); font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
+.ask-line input { width: 100%; min-height: 44px; margin-top: 6px; padding: 0 12px; border: 0; border-radius: 10px; background: #fff; color: var(--ink); }
+.moods { display: grid; gap: 4px; }
+.mood { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; width: 100%; padding: 8px; border: 0; border-radius: 12px; background: none; text-align: left; line-height: 1.35; }
+.mood:hover { background: var(--wall-light); }
+.mood .avatar { width: 40px; }
+.mood strong { display: block; }
+.mood.thinking .avatar { animation: ponder 1.8s ease-in-out infinite alternate; }
+
+.book { position: relative; flex: none; height: 318px; margin-left: 8px; perspective: 1400px; }
+.book::before { content: ""; position: absolute; inset: 6px -5px -5px 4px; border-radius: 4px 14px 14px 4px; background: #0a2e22; }
+.leaf { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 22px 22px 60px 30px; border-radius: 4px 14px 14px 4px; color: var(--ink); transform-origin: left center; backface-visibility: hidden; box-shadow: inset 14px 0 14px -12px rgb(18 37 29 / 35%); overflow: hidden; }
+.leaf.storyteller { background: var(--storyteller); } .leaf.reducer { background: var(--reducer); } .leaf.maximalist { background: var(--maximalist); }
+.leaf h3 { margin: 0 0 10px; font-family: Anybody, sans-serif; font-weight: 800; font-size: 1.25rem; line-height: 1.1; }
+.leaf p { font-size: 1.0625rem; line-height: 1.5; }
+.dab { display: inline-block; width: .95em; height: .95em; margin: 0 2px; border: 1.5px solid var(--ink); border-radius: 50%; vertical-align: -.12em; }
+.w { opacity: 0; transition: opacity .25s; } .w.in { opacity: 1; }
+.pager { position: absolute; z-index: 3; left: 18px; right: 10px; bottom: 8px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; color: var(--ink); font-size: .875rem; font-weight: 600; }
+.pager .fresh { margin-right: auto; min-height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--ink); color: #fff; font-weight: 600; }
+
+.said { display: grid; gap: 10px; }
+.said .bubble { font-size: .9688rem; }
+.said .bubble.you { justify-self: end; margin: 0; }
+.said .studio-says { background: var(--wall-light); color: var(--chalk); }
+.about { display: block; margin-bottom: 2px; color: var(--ink-soft); font-size: .8125rem; font-weight: 600; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.choices button { min-height: 44px; padding: 0 12px; border: 2px solid var(--chalk-soft); border-radius: 10px; background: none; font-weight: 600; }
+.choices button:hover { background: #2a6d56; }
+.side .bar { flex: none; margin: 0 20px 20px; padding: 12px; border-radius: 18px; }
+.side .bar textarea { min-height: 32px; font-size: 1rem; }
+.side .send { width: 48px; padding: 0; justify-content: center; }
+.tag { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 4px 4px 4px 6px; border-radius: 10px; background: #e9efea; font-size: .875rem; font-weight: 600; }
+.tag img { width: 24px; height: 30px; border-radius: 3px; object-fit: cover; }
+.tag button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; }
+.tag button:hover { background: #cddbd1; }
+.tag svg { width: 14px !important; }
+
+.host-visit { position: absolute; z-index: 6; left: 20px; right: 20px; bottom: 20px; }
+.host-visit .avatar { width: 84px; margin: 0 0 -6px 18px; }
+.host-visit form { padding: 18px; border-radius: 18px; background: #fff; color: var(--ink); color-scheme: light; box-shadow: 0 18px 50px rgb(4 24 17 / 45%); }
+.host-visit fieldset { margin-bottom: 14px; }
+.leaving { animation: leave .5s var(--ease) forwards; }
+@keyframes leave { to { opacity: 0; transform: translateY(60px) scale(.9); } }
+
+.mock { position: fixed; z-index: 20; left: 50%; top: 12px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 14px; border-radius: 12px; background: #000; color: #fff; font-size: .8125rem; }
+.mock button { min-height: 36px; padding: 0 10px; border: 0; background: none; font-weight: 700; text-decoration: underline; text-underline-offset: .2em; }
+::view-transition-group(*) { animation-duration: .38s; animation-timing-function: cubic-bezier(.2,.8,.2,1); }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+
+@media (max-width: 900px) {
+  body { height: auto; overflow: auto; }
+  .room { display: block; height: auto; }
+  .gallery { padding: 14px var(--gutter) 20px; overflow: visible; }
+  .frames { gap: 10px; }
+  .frame .top .avatar { width: 54px; }
+  .frame .caption { font-size: .8125rem; } .frame .caption small { display: none; }
+  .focused .frames { grid-template-columns: minmax(0, 1fr) 64px; }
+  .focused .frame.on { width: 100%; min-width: 0; }
+  .side { min-height: 560px; padding-bottom: 60px; }
+  .flow { overflow: visible; }
+  .mock { top: auto; bottom: 8px; white-space: nowrap; }
+  .host-visit { position: fixed; bottom: 70px; }
+}
+</style>
+</head>
+<body>
+<header class="site-header">
+  <a class="brand" href="#">SloppyPic</a>
+  <nav aria-label="Main navigation">
+    <a href="#">New poster</a>
+    <div class="who"><button id="user" aria-label="Your account" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21q1-7 8-7t8 7"/></svg></button>
+      <div class="menu" id="user-menu" hidden><button>Profile</button><button>Your posters</button><button>Model access</button><button>Log out</button></div></div>
+  </nav>
+</header>
+<main class="room" id="room">
+  <section class="gallery" aria-label="Posters">
+    <div class="gallery-top"><button class="quiet" id="all" hidden>All three posters</button><p id="status" role="status"></p><span class="time" id="time"></span></div>
+    <div class="frames" id="frames"></div>
+  </section>
+  <aside class="side" aria-label="Chat">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Who you are with"></div>
+    <div class="flow" id="flow"></div>
+    <form class="bar" id="bar">
+      <div id="tag"></div>
+      <textarea id="note" rows="1" aria-label="Message"></textarea>
+      <div class="bar-tools"><button class="tool" type="button" id="stop" hidden>Stop</button>
+        <button class="send" aria-label="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div>
+    </form>
+    <div id="host"></div>
+  </aside>
+</main>
+<div class="mock">Mockup <button id="again">Start over</button><button id="skip">Skip the wait</button></div>
+<!--AVATARS-->
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const face = id => $(`#face-${id}`).innerHTML;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const icon = { back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>', next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>', x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>' };
+const safe = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// Pages without a draft are thoughts before the drawing. {#hex} becomes a dab of paint.
+const CAST = {
+  storyteller: { name: "The Storyteller", title: "It's for you", best: 2, yes: "Ooh. Yes. Give me a minute, I want to see how that ends.", pages: [
+    { h: "So, there's this door", t: "A quiet street, one evening. The bell rings. Who is it? Not a person. A trombone! It leans out of a window down the road and stretches its slide all the way to your door. You'd tell someone about that." },
+    { h: "Who wears what", t: "Pink {#F7B4CD} for the wall, because the evening is friendly. A green door {#0F4F3C} you feel you already know. Only the trombone gets red {#D42A12}. It's the one misbehaving." },
+    { d: 1, h: "Ding", t: "There. \"It's for you.\" That's all anyone needs to say when a bell rings. The letters are big and round, like a loud neighbour." },
+    { d: 2, h: "Out of the window", t: "I cleared up the window, so you can see it really is leaning out. The bell hides behind the slide a little. Does it still ring? I think it rings." },
+    { d: 3, h: "Too much bell", t: "I made the doorbell huge and switched the lights on. Now it looks like a wheel, and the trombone has lost its back half. Worse story. I'm going back to the one before." } ] },
+  reducer: { name: "The Reducer", title: "Sign of Jazz", best: 3, yes: "Fine. One change.", pages: [
+    { h: "Three things", t: "A street. A sign. A trumpet. That is two too many. So the sign is the trumpet. Now there is one." },
+    { h: "Enough color", t: "White {#FFFFFF} on coral {#FF6B4A}. Road-sign letters, because it is a road sign. A little pink {#FFC2DC} inside the bell. It needs no other warmth." },
+    { d: 1, h: "Quiet", t: "The top is empty. That is the street before the first note." },
+    { d: 2, h: "A nudge", t: "I moved the words a little. You may not notice. I did." },
+    { d: 3, h: "Up", t: "The silence was too long. It looked like a mistake. I raised the trumpet and let the title speak louder. Done." } ] },
+  maximalist: { name: "The Maximalist", title: "Follow That Horn", best: 3, yes: "YES. And while I'm in there... no, no. Just that. Promise.", pages: [
+    { h: "One trumpet? ONE?", t: "Hobart Rd deserves a traffic jam! Every car is a horn, bumper to bumper, and a giant one leads the parade. You should hear this poster from across the road." },
+    { h: "Nobody else gets red", t: "Lilac road {#CDB9FF}. Sixteen little blue trumpets {#2438E0}. And the big one is red {#FF3B1F}, all alone. Look at the valves: every way to press them, twice each. Someone will check. I love that person." },
+    { d: 1, h: "Full! Gloriously full!", t: "The big one is so big that it drives right off the page. Is that too much? What a strange question." },
+    { d: 2, h: "Back on the road", t: "All right, it looked as if it didn't fit. The whole horn is back on the road. I made the date enormous too. Possibly too enormous." },
+    { d: 3, h: "Room to breathe", t: "The date gets some air. So does the title. I kept all sixteen trumpets. I'm not a monster." } ] },
+};
+const IDS = Object.keys(CAST);
+const FUN = ["No slop beyond this line", "Arguing about pink", "Throwing out the first idea", "Asking the trumpet to hold still", "Squinting from across the street"];
+// [second, designer, pages shown]
+const SCRIPT = [[3, "storyteller", 1], [6, "storyteller", 2], [7, "reducer", 1], [10, "reducer", 2], [11, "maximalist", 1], [12, "storyteller", 3], [14, "maximalist", 2], [16, "reducer", 3], [19, "maximalist", 3], [21, "storyteller", 4], [23, "reducer", 4], [26, "maximalist", 4], [28, "storyteller", 5], [30, "reducer", 5], [33, "maximalist", 5]];
+
+let S, clock, later = [];
+const wait = (ms, f) => later.push(setTimeout(f, ms));
+function reset(done) {
+  clearInterval(clock); later.forEach(clearTimeout); later = [];
+  S = { sel: null, tag: false, t: 0, run: false, stopped: {}, busy: {}, answers: null, editing: false, who: {}, say: { all: [] } };
+  for (const id of IDS) {
+    S.who[id] = { pages: CAST[id].pages.map(p => ({ ...p, src: p.d && `${id}-${p.d}.webp` })), n: 0, page: 0, read: -1 };
+    S.say[id] = [];
+  }
+  if (done) { S.answers = "Neighbours and locals, 8 pm"; IDS.forEach(finish); }
+  draw(); if (!done) hostArrives();
+}
+const drafts = id => S.who[id].pages.slice(0, S.who[id].n).filter(p => p.d);
+const finished = id => S.who[id].n >= CAST[id].pages.length;
+const finalPage = id => S.who[id].pages.findIndex(p => p.d === CAST[id].best);
+function finish(id) { const w = S.who[id]; w.n = Math.max(w.n, CAST[id].pages.length); w.page = finalPage(id); w.read = w.n; }
+// The draft on the wall is the newest one at or before the open page.
+function onWall(id) { const w = S.who[id]; return w.pages.slice(0, w.page + 1).filter(p => p.d).at(-1) || (w.page < w.n ? null : drafts(id)[0]); }
+
+function hostArrives() {
+  $("#host").innerHTML = `<div class="host-visit enter">${face("host")}<form><fieldset><legend>Who are you hoping will come?</legend><div class="options">${["Neighbours and locals", "Keen jazz fans", "Friends"].map((o, i) => `<label><input type="radio" name="who" value="${o}" ${i ? "" : "checked"}><span>${o}</span></label>`).join("")}</div></fieldset><fieldset><legend><label for="when">What time does it start?</label></legend><input id="when" type="text" name="when" value="8 pm" style="min-height:44px;padding:0 12px;border:2px solid #7d8f86;border-radius:10px;background:#fff"></fieldset><div class="question-actions"><button class="button">Start the posters</button><button class="skip" type="button">Skip</button></div></form></div>`;
+  const go = text => { S.answers = text; $(".host-visit").classList.replace("enter", "leaving"); wait(calm ? 0 : 480, () => $("#host").innerHTML = ""); begin(); };
+  $("#host form").onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); go([f.get("who"), f.get("when")].filter(Boolean).join(", ")); };
+  $("#host .skip").onclick = () => go("");
+}
+function begin() {
+  S.run = true; draw();
+  clock = setInterval(() => {
+    S.t++;
+    for (const step of SCRIPT) if (!step.done && step[0] <= S.t && !S.stopped[step[1]]) {
+      const [, id, n] = step, w = S.who[id]; if (S.played?.has(step)) continue;
+      (S.played ??= new Set()).add(step);
+      const last = w.page >= w.n - 1; w.n = Math.max(w.n, n);
+      if (last) w.page = w.n - 1; // a reader on an earlier page is left alone
+      if (n === CAST[id].pages.length) { if (last && S.sel !== id) w.page = finalPage(id); }
+      draw();
+    }
+    if (IDS.every(finished)) { S.run = false; clearInterval(clock); draw(); }
+    status();
+  }, 1000);
+}
+function status() {
+  const ready = IDS.filter(finished).length;
+  $("#status").textContent = !S.run ? (ready === 3 ? (S.sel ? CAST[S.sel].title : "Three posters. Pick one to look closer.") : "") : FUN[Math.floor(S.t / 5) % FUN.length];
+  $("#time").textContent = S.run ? `0:${String(S.t).padStart(2, "0")}` : "";
+}
+function focus(id) {
+  const change = () => { S.sel = id; S.tag = !!id && !!onWall(id); draw(); };
+  if (document.startViewTransition && !calm) document.startViewTransition(change); else change();
+}
+function turn(id, to) {
+  const w = S.who[id], from = w.page; if (to === from || to < 0 || to >= w.n) return;
+  const old = $("#book .leaf")?.cloneNode(true);
+  w.page = to; if (onWall(id) && S.sel === id && !S.say.untagged) S.tag = true;
+  draw();
+  if (!old || calm) return;
+  const book = $("#book"), fresh = $(".leaf", book), k = [{ transform: "rotateY(0)" }, { transform: "rotateY(-105deg)" }], o = { duration: 420, easing: "cubic-bezier(.45,.05,.3,1)" };
+  old.style.zIndex = 2;
+  if (to > from) { book.append(old); old.animate(k, o).onfinish = () => old.remove(); }
+  else { old.style.zIndex = 0; fresh.style.zIndex = 2; book.append(old); fresh.animate(k.reverse(), o).onfinish = () => { old.remove(); fresh.style.zIndex = ""; }; }
+}
+function mood(id) {
+  const w = S.who[id];
+  if (S.busy[id]) return "Drawing what you asked for";
+  if (S.stopped[id]) return "Stopped. Waiting for you.";
+  if (finished(id)) return CAST[id].title;
+  if (!w.n) return S.run ? "Staring out of the window" : "Not started";
+  return drafts(id).length ? "Still fussing with it" : w.pages[w.n - 1].h;
+}
+function draw() {
+  const { sel } = S; status();
+  $(".gallery").classList.toggle("focused", !!sel); $("#all").hidden = !sel;
+  $("#frames").innerHTML = IDS.map(id => {
+    const d = onWall(id), list = drafts(id), at = list.indexOf(d), on = sel === id;
+    return `<article class="frame ${on ? "on" : ""}" style="view-transition-name:f-${id}">
+      <${on ? "div" : "button"} class="pick" data-pick="${id}" ${on ? "" : `aria-label="Look closer at ${CAST[id].name}'s poster"`}><div class="top">${face(id)}</div>
+      <div class="sheet ${S.busy[id] ? "busy" : ""}">${d ? `<img src="${d.src}" alt="${CAST[id].title}, draft ${at + 1}">${d.from ? `<span class="badge">New draft, made from draft ${d.from}</span>` : ""}` : `<p class="sheet-note">${S.who[id].n ? "Thinking" : ""}</p>`}</div>
+      <p class="caption">${CAST[id].name}<small>${safe(mood(id))}</small></p></${on ? "div" : "button"}>
+      ${on && d ? `<div class="tools"><div class="turner"><button class="arrow" data-draft="-1" aria-label="Earlier draft" ${at < 1 ? "disabled" : ""}>${icon.back}</button>Draft ${at + 1} of ${list.length}<button class="arrow" data-draft="1" aria-label="Later draft" ${at === list.length - 1 ? "disabled" : ""}>${icon.next}</button></div>
+        <div class="does"><button class="button">Edit</button><button class="quiet" id="dl" aria-expanded="false">Download</button><div class="menu" id="dl-menu" hidden><button>PNG</button><button>PDF</button><button>HTML</button></div></div></div>` : ""}</article>`;
+  }).join("");
+  $("#tabs").innerHTML = `<button class="tab" role="tab" data-pick="" aria-selected="${!sel}">All</button>` + IDS.map(id => `<button class="tab" role="tab" data-pick="${id}" aria-selected="${sel === id}" aria-label="${CAST[id].name}">${face(id)}</button>`).join("");
+  drawFlow(); drawBar();
+}
+function drawFlow() {
+  const { sel } = S, flow = $("#flow"), talk = sel && S.tag !== false ? sel : sel && !onWall(sel) ? sel : "all";
+  let html = "";
+  if (sel) {
+    const w = S.who[sel], p = w.pages[w.page];
+    if (w.n) {
+      const words = p.t.split(/(\{#\w+\}|\s+)/).filter(x => x.trim()).map(x => x[0] === "{" ? `<i class="dab" style="background:${x.slice(1, -1)}"></i>` : safe(x));
+      const live = w.read < w.page && !calm;
+      html += `<div class="book" id="book"><article class="leaf ${sel}" ${live ? "data-live" : ""}><h3>${safe(p.h)}</h3><p>${words.map(x => `<span class="w ${live ? "" : "in"}">${x}</span>`).join(" ")}</p></article>
+        <div class="pager">${w.page < w.n - 1 && w.read < w.n - 1 ? '<button class="fresh" data-last>New page</button>' : ""}<button class="arrow" data-page="-1" aria-label="Previous page" ${w.page ? "" : "disabled"}>${icon.back}</button>${w.page + 1} / ${w.n}<button class="arrow" data-page="1" aria-label="Next page" ${w.page < w.n - 1 ? "" : "disabled"}>${icon.next}</button></div></div>`;
+    } else html += `<p class="ask-line">${CAST[sel].name} is staring out of the window. The first page comes soon.</p>`;
+  } else {
+    html += `<div class="ask-line"><b>A jazz night on 19 January 2027 at Hobart Rd, with an instrument perhaps</b><br>${S.answers === null ? "" : S.editing ? `<input id="fix" aria-label="Your answers" value="${safe(S.answers)}">` : `${safe(S.answers || "No extra details")} <button id="change">Change</button>`}</div>`;
+    if (S.answers !== null) html += `<div class="moods">${IDS.map(id => `<button class="mood ${finished(id) && !S.busy[id] ? "" : "thinking"}" data-pick="${id}">${face(id)}<span><strong>${CAST[id].name}</strong>${safe(mood(id))}</span></button>`).join("")}</div>`;
+  }
+  html += `<div class="said" role="log">${S.say[talk].map((m, i) => m.me ? `<div class="bubble you">${m.about ? `<span class="about">About ${safe(m.about)}</span>` : ""}<p>${safe(m.text)}</p></div>` : `<div class="${m.by || ""}" style="display:grid"><div class="bubble ${m.by ? "" : "studio-says"}">${safe(m.text)}${m.ask ? `<div class="choices">${["all", ...IDS].map(x => `<button data-send="${x}" data-i="${i}">${x === "all" ? "All three" : CAST[x].name}</button>`).join("")}<button data-send="none" data-i="${i}">Nobody</button></div>` : ""}</div></div>`).join("")}</div>`;
+  flow.innerHTML = html;
+  const leaf = $(".leaf[data-live]", flow);
+  if (leaf) { const w = S.who[sel]; w.read = w.page; $$(leaf); } else if (sel) S.who[sel].read = Math.max(S.who[sel].read, S.who[sel].page);
+  if (S.say[talk].length) flow.scrollTop = flow.scrollHeight;
+  $("#fix")?.focus();
+}
+function $$(leaf) { [...leaf.querySelectorAll(".w")].forEach((w, i) => setTimeout(() => w.classList.add("in"), 55 * i)); }
+function drawBar() {
+  const { sel } = S, d = sel && onWall(sel), n = d && drafts(sel).indexOf(d) + 1;
+  $("#tag").innerHTML = sel && d ? (S.tag ? `<span class="tag"><img src="${d.src}" alt="">${CAST[sel].name}, draft ${n}<button type="button" id="untag" aria-label="Remove the reference and chat in general">${icon.x}</button></span>` : `<button type="button" class="tool" id="retag" style="margin-bottom:8px">Talk about draft ${n}</button>`) : "";
+  $("#note").placeholder = sel && S.tag ? "What should change here?" : sel && !d ? `Say something to ${CAST[sel].name}` : "Ask or say anything";
+  const working = sel ? !finished(sel) : S.run; $("#stop").hidden = !working || S.answers === null;
+  $("#stop").textContent = (sel ? S.stopped[sel] : IDS.every(i => S.stopped[i] || finished(i))) ? "Carry on" : "Stop";
+}
+// A new draft always starts from the draft on the wall. Nothing is overwritten.
+function redraw(id, text) {
+  const w = S.who[id], d = onWall(id), base = d ? drafts(id).indexOf(d) + 1 : 0;
+  S.say[id].push({ by: id, text: CAST[id].yes }); S.busy[id] = true; S.stopped[id] = false; draw();
+  wait(2600, () => {
+    S.busy[id] = false;
+    if (d) { finish_pages(id); w.pages.push({ d: 9, src: d.src, from: base, h: "Because you asked", t: `You said: "${text}" So I went back to draft ${base} and started from there. (The mockup shows the same picture. The real one would be redrawn.)` }); w.n = w.pages.length; w.page = w.n - 1; if (S.sel === id) S.tag = true; }
+    draw();
+  });
+}
+function finish_pages(id) { S.who[id].n = S.who[id].pages.length; }
+$("#bar").onsubmit = e => {
+  e.preventDefault(); const text = $("#note").value.trim(); if (!text) return; $("#note").value = "";
+  const { sel } = S;
+  if (sel && (S.tag || !onWall(sel))) {
+    const d = onWall(sel); S.say[sel].push({ me: true, text, about: d && `draft ${drafts(sel).indexOf(d) + 1}` }); redraw(sel, text);
+  } else { S.say.all.push({ me: true, text }, { text: "Just talking, so nothing changes yet. Should someone redraw because of this?", ask: true, note: text }); draw(); }
+};
+$("#note").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#bar").requestSubmit(); } };
+const toggle = (b, m) => { m.hidden = !m.hidden; b.setAttribute("aria-expanded", !m.hidden); };
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"), { sel } = S;
+  if (!e.target.closest(".who")) $("#user-menu").hidden = true;
+  if ($("#dl-menu") && !e.target.closest(".does")) $("#dl-menu").hidden = true;
+  if (!b) return; const at = b.dataset;
+  if (b.id === "user") toggle(b, $("#user-menu"));
+  else if (b.id === "dl") toggle(b, $("#dl-menu"));
+  else if (b.id === "all") focus(null);
+  else if ("pick" in at) focus(at.pick || null);
+  else if (at.page) turn(sel, S.who[sel].page + +at.page);
+  else if ("last" in at) turn(sel, S.who[sel].n - 1);
+  else if (at.draft) { const l = drafts(sel); turn(sel, S.who[sel].pages.indexOf(l[l.indexOf(onWall(sel)) + +at.draft])); }
+  else if (b.id === "untag") { S.tag = false; draw(); $("#note").focus(); }
+  else if (b.id === "retag") { S.tag = true; draw(); $("#note").focus(); }
+  else if (b.id === "stop") { const ids = sel ? [sel] : IDS.filter(i => !finished(i)), v = b.textContent === "Stop"; ids.forEach(i => S.stopped[i] = v); draw(); }
+  else if (b.id === "change") { S.editing = true; draw(); }
+  else if (at.send) { const m = S.say.all[at.i]; m.ask = false; m.text = at.send === "none" ? "Fine, nobody touches anything." : `Passed on to ${at.send === "all" ? "all three" : CAST[at.send].name}.`; draw(); if (at.send !== "none") (at.send === "all" ? IDS : [at.send]).forEach(i => { S.say[i].push({ me: true, text: m.note }); redraw(i, m.note); }); }
+  else if (b.id === "again") reset(false);
+  else if (b.id === "skip") reset(true), $("#host").innerHTML = "";
+});
+document.addEventListener("keydown", e => {
+  if (e.target.id === "fix" && e.key === "Enter") { S.answers = e.target.value; S.editing = false; draw(); }
+  else if (e.key === "Escape" && S.sel) focus(null);
+});
+reset(location.hash === "#done");
+</script>
+</body>
+</html>

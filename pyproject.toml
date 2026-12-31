@@ -5,11 +5,14 @@ description = "Turns a casual request into posters that don't look AI-made."
 requires-python = ">=3.12"
 dependencies = [
     "fastapi",
+    "httpx>=0.29.0",
     "itsdangerous",
     "jinja2",
+    "jsonschema>=4.26.0",
     "numpy",
     "pillow",
     "playwright",
+    "pyjwt[crypto]>=2.15.1",
     "pymupdf",
     "python-multipart",
     "uvicorn",

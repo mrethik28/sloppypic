@@ -50,6 +50,15 @@ def test_upload_accepts_supported_formats(upload_database, image_format):
     assert stored["media_type"] == intake.FORMATS[image_format][0]
 
 
+def test_upload_accepts_phone_photos_with_extra_pictures(upload_database):
+    connection, root = upload_database
+    output = BytesIO()
+    depth = Image.new("RGB", (2, 2), "blue")
+    Image.new("RGB", (2, 2), "red").save(output, "MPO", save_all=True, append_images=[depth])
+    stored = intake._store_upload(output.getvalue(), 7, root, connection)
+    assert stored["media_type"] == "image/jpeg"
+
+
 def test_upload_rejects_invalid_and_oversized_images(upload_database):
     connection, root = upload_database
     with pytest.raises(HTTPException) as invalid:
@@ -72,6 +81,17 @@ def test_upload_enforces_per_owner_limit(upload_database, monkeypatch):
 
     # Another owner's allowance is independent.
     assert intake._store_upload(image_bytes(), 8, root, connection)["id"]
+
+
+def test_abandoned_uploads_do_not_block_new_ones(upload_database, monkeypatch):
+    connection, root = upload_database
+    monkeypatch.setattr(intake, "MAX_IMAGES", 1)
+    intake._store_upload(image_bytes(), 7, root, connection)
+    old = Path(connection.execute("SELECT path FROM uploads").fetchone()["path"])
+    with connection:
+        connection.execute("UPDATE uploads SET created_at = '2020-01-01T00:00:00+00:00'")
+    assert intake._store_upload(image_bytes(), 7, root, connection)["id"]
+    assert not old.exists()
 
 
 def test_consume_rejects_another_owners_upload_and_preserves_it(upload_database):
@@ -140,7 +160,8 @@ def test_research_receives_reference_images_and_style_preference(tmp_path):
     reference.write_bytes(image_bytes())
     calls = []
     run = SimpleNamespace(
-        request="A request",
+        wish=lambda who: "A request",
+        quiet=lambda who: None,
         style=pipeline.STYLES[0],
         images=[reference],
         ask=lambda prompt, model, **options: (

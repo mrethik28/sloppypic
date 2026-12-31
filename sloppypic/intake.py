@@ -1,20 +1,19 @@
-"""Conversational project intake and short-lived, owner-bound reference uploads."""
+"""Short-lived, owner-bound reference uploads."""
 
 import secrets
 import shutil
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, File, Header, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
 from PIL import Image, UnidentifiedImageError
 
 MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+UPLOAD_LIFETIME = timedelta(hours=1)
 FORMATS = {
     "PNG": ("image/png", ".png"),
     "JPEG": ("image/jpeg", ".jpg"),
@@ -22,7 +21,6 @@ FORMATS = {
 }
 
 router = APIRouter()
-templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 
 def _ensure_uploads(connection: sqlite3.Connection) -> None:
@@ -56,7 +54,9 @@ def _image_format(data: bytes) -> str:
         raise HTTPException(415, "Use a PNG, JPEG, or WebP image.")
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.format != expected:
+            # Phones add extra pictures, such as a depth map, to a JPEG. Pillow calls that MPO.
+            found = "JPEG" if image.format == "MPO" else image.format
+            if found != expected:
                 raise HTTPException(415, "The image contents do not match its format.")
             image.verify()
     except HTTPException:
@@ -79,6 +79,13 @@ def _store_upload(
     with connection:
         _ensure_uploads(connection)
         connection.execute("BEGIN IMMEDIATE")
+        # Images from an abandoned request must not use up the limit forever.
+        expired = connection.execute(
+            "DELETE FROM uploads WHERE user_id = ? AND created_at < ? RETURNING path",
+            (user_id, (datetime.now(UTC) - UPLOAD_LIFETIME).isoformat()),
+        ).fetchall()
+        for row in expired:
+            Path(row["path"]).unlink(missing_ok=True)
         count = connection.execute(
             "SELECT COUNT(*) FROM uploads WHERE user_id = ?", (user_id,)
         ).fetchone()[0]
@@ -101,20 +108,6 @@ def _store_upload(
             path.unlink(missing_ok=True)
             raise
     return {"id": upload_id, "media_type": media_type, "size": len(data)}
-
-
-@router.get("/intake", response_class=HTMLResponse, include_in_schema=False)
-def intake_page(request: Request) -> HTMLResponse:
-    from .auth import csrf_token, require_user
-    from .pipeline import STYLES, card
-
-    require_user(request)
-    styles = [{"name": name, "suits": card("styles", name)[0]["suits"]} for name in STYLES]
-    return templates.TemplateResponse(
-        request=request,
-        name="intake.html",
-        context={"styles": styles, "csrf_token": csrf_token(request)},
-    )
 
 
 @router.post("/api/uploads", status_code=201)

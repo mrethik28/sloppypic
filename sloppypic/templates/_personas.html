@@ -1,0 +1,39 @@
+{# The four designers, drawn in their own style. Each stands on the bottom edge of its box. #}
+{% macro avatar(name) %}
+<svg class="avatar avatar-{{ name }}" viewBox="0 0 120 130" aria-hidden="true" focusable="false">
+{% if name == "reducer" %}
+  <path d="M28 130V54a32 32 0 0 1 64 0v76z" fill="#f3f1e7"/>
+  <g class="eyes"><g class="pupils"><circle cx="49" cy="62" r="5"/><circle cx="71" cy="62" r="5"/></g></g>
+  <path class="mouth" d="M54 80h12" fill="none" stroke="#12251d" stroke-width="4"/>
+{% elif name == "storyteller" %}
+  <path d="M36 14h52a26 26 0 0 1 26 26v32a26 26 0 0 1-26 26H76l-34 32V98h-6a26 26 0 0 1-26-26V40a26 26 0 0 1 26-26z" fill="#ff7a45"/>
+  <path d="M34 34q9-9 19-3M72 28q11-4 18 5" fill="none" stroke="#12251d" stroke-width="4" stroke-linecap="round"/>
+  <g class="eyes"><circle cx="45" cy="50" r="10" fill="#fff"/><circle cx="80" cy="50" r="10" fill="#fff"/>
+    <g class="pupils"><circle cx="45" cy="50" r="5"/><circle cx="80" cy="50" r="5"/></g></g>
+  <path class="mouth" d="M43 68h38a19 19 0 0 1-38 0z" fill="#12251d"/>
+{% elif name == "typographer" %}
+  <path d="M66 88l22-8 28 50H88z" fill="#7db0ff"/>
+  <ellipse cx="60" cy="68" rx="50" ry="54" fill="#7db0ff"/>
+  <ellipse cx="60" cy="68" rx="27" ry="38" fill="#f3f1e7"/>
+  <g class="eyes"><g class="pupils"><circle cx="50" cy="60" r="5"/><circle cx="70" cy="60" r="5"/></g></g>
+  <path class="mouth" d="M52 80q8 7 16 0" fill="none" stroke="#12251d" stroke-width="4" stroke-linecap="round"/>
+{% elif name == "maximalist" %}
+  <path d="M22 130q4-30 38-30t38 30z" fill="#e2352b"/>
+  <g fill="#ffd23f"><circle cx="60" cy="18" r="16"/><circle cx="96" cy="36" r="16"/><circle cx="104" cy="74" r="16"/><circle cx="16" cy="74" r="16"/><circle cx="24" cy="36" r="16"/></g>
+  <g fill="#e2352b"><circle cx="80" cy="22" r="13"/><circle cx="104" cy="54" r="13"/><circle cx="92" cy="94" r="13"/><circle cx="28" cy="94" r="13"/><circle cx="16" cy="54" r="13"/><circle cx="40" cy="22" r="13"/></g>
+  <circle cx="60" cy="62" r="39" fill="#ff9fd0"/>
+  <path d="M36 44l-5-6M42 40l-3-7M84 44l5-6M78 40l3-7" stroke="#12251d" stroke-width="4" stroke-linecap="round"/>
+  <g class="eyes"><circle cx="45" cy="55" r="9" fill="#fff"/><circle cx="75" cy="55" r="9" fill="#fff"/>
+    <g class="pupils"><circle cx="45" cy="55" r="5"/><circle cx="75" cy="55" r="5"/></g></g>
+  <circle cx="34" cy="70" r="5" fill="#ffd23f"/><circle cx="86" cy="70" r="5" fill="#ffd23f"/>
+  <path class="mouth" d="M46 76q7-6 14 0 7-6 14 0-14 16-28 0z" fill="#e2352b"/>
+{% elif name == "host" %}
+  <path d="M10 116a50 56 0 0 1 100 0z" fill="#ffd23f"/>
+  <path d="M52 60v-9h16v9z" fill="#ffd23f"/><rect x="42" y="38" width="36" height="14" rx="7" fill="#e2352b"/>
+  <rect x="2" y="112" width="116" height="18" rx="9" fill="#e2352b"/>
+  <g class="eyes"><circle cx="44" cy="84" r="9" fill="#fff"/><circle cx="76" cy="84" r="9" fill="#fff"/>
+    <g class="pupils"><circle cx="44" cy="84" r="5"/><circle cx="76" cy="84" r="5"/></g></g>
+  <path class="mouth" d="M50 98q10 9 20 0" fill="none" stroke="#12251d" stroke-width="4" stroke-linecap="round"/>
+{% endif %}
+</svg>
+{% endmacro %}

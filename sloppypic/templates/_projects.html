@@ -1,0 +1,11 @@
+<div class="projects">
+  {% for project in projects %}
+  <a class="project" href="/projects/{{ project.id }}">
+    <span class="project-posters">
+      {% for poster in project.posters[:3] if poster.files.png %}<img src="{{ poster.files.png }}?{{ poster.stamp }}" alt="" loading="lazy">{% else %}<span class="blank">{{ {"queued": "In the queue", "running": "Designers at work", "failed": "Did not finish"}.get(project.status, "No posters") }}</span>{% endfor %}
+    </span>
+    <strong>{{ project.request }}</strong>
+    <small>{{ project.created_at[:10] }}{% if project.status == "running" %} · in progress{% elif project.status == "failed" %} · failed{% endif %}</small>
+  </a>
+  {% endfor %}
+</div>

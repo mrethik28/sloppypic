@@ -3,6 +3,7 @@
 
   const CANVAS = 1080; // width of a poster in its own pixels
   const DOING = {
+    look: "Looking at your pictures",
     idea: "Thinking",
     facts: "Checking the facts",
     draw: "Drawing",
@@ -56,6 +57,7 @@
   const page = {}; // the open page of each book
   const read = {}; // how many pages the client has seen
   const draft = {}; // the draft the client chose to look at
+  let attached = []; // images for the next message
   const stopped = new Map(); // stops the pipeline has not confirmed yet
 
   // What the project says
@@ -227,10 +229,7 @@
     return `<h3>${words(one.heading)}</h3>${text.map((part) => `<p>${words(part)}</p>`).join("")}`;
   }
 
-  function overview() {
-    const references = project.references
-      .map((url, index) => `<img src="${esc(url)}" alt="Your reference image ${index + 1}">`)
-      .join("");
+  function shelf() {
     const people = team().length
       ? team().map(({ id }) => {
           const person = crew.get(id);
@@ -240,9 +239,49 @@
           const person = crew.get(id);
           return `<div class="cover ${id}">${face(id)}<span><strong>${esc(person.name)}, ${esc(person.role.replace(/^The/, "the"))}</strong><small>${esc(person.line)}</small></span></div>`;
         });
-    return `<div class="asked">${references}<p>${esc(project.request)}</p></div>
-      <form id="details" class="facts"><label for="details-text">For</label><input id="details-text" maxlength="1000" autocomplete="off" placeholder="Who and what is this for?" value="${esc(project.details)}"></form>
-      <div class="shelf">${people.join("")}</div>`;
+    return people.join("");
+  }
+
+  function pictures() {
+    const old = project.references.map((url, index) => `<li><img src="${esc(url)}" alt="Your reference image ${index + 1}"></li>`);
+    const now = project.assets.map(({ id, name, role, thumb }) => {
+      const select = Images.roleSelect(name, role);
+      select.dataset.asset = id;
+      return `<li><img src="${esc(thumb)}" alt="${esc(name)}">${select.outerHTML}</li>`;
+    });
+    return [...old, ...now].join("");
+  }
+
+  // Leaves a part of the page alone if it did not change, so an open menu stays open.
+  const filled = new WeakMap();
+  function fill(element, html) {
+    if (filled.get(element) === html) return;
+    filled.set(element, html);
+    element.innerHTML = html;
+  }
+
+  function drawOverview() {
+    if (sideKey !== "all") {
+      sideKey = "all";
+      side.innerHTML = `<p class="asked">${esc(project.request)}</p><ul class="pictures" aria-label="Your images"></ul>
+        <form id="details" class="facts"><label for="details-text">For</label><input id="details-text" maxlength="1000" autocomplete="off" placeholder="Who and what is this for?"></form>
+        <div class="shelf"></div>`;
+    }
+    const details = $("#details-text");
+    if (document.activeElement !== details) details.value = project.details;
+    fill($(".pictures", side), pictures());
+    fill($(".shelf", side), shelf());
+  }
+
+  async function chooseRole(select) {
+    const asset = project.assets.find((one) => one.id === select.dataset.asset);
+    const before = asset.role;
+    asset.role = select.value;
+    select.querySelector('[value="auto"]')?.remove();
+    filled.set($(".pictures", side), pictures()); // the menu already shows it
+    if (await post(`/assets/${asset.id}`, { role: asset.role }, "PATCH")) return;
+    project.assets.find((one) => one.id === asset.id).role = before;
+    render();
   }
 
   function drawSide() {
@@ -251,10 +290,7 @@
       return;
     }
     if (!focus) {
-      const key = JSON.stringify(["all", project.details, team().map(({ id }) => [id, pagesOf(id).at(-1)?.heading])]);
-      if (key === sideKey || document.activeElement?.id === "details-text") return;
-      sideKey = key;
-      side.innerHTML = overview();
+      drawOverview();
       return;
     }
     const id = focus;
@@ -342,17 +378,24 @@
     render();
   }
 
+  function shots(ids) {
+    const chosen = project.assets.filter((one) => ids.includes(one.id));
+    const images = chosen.map((one) => `<img src="${esc(one.thumb)}" alt="${esc(one.name)}">`);
+    return images.length ? `<span class="shots">${images.join("")}</span>` : "";
+  }
+
   // Questions from the host
 
   function drawHost() {
-    const key = JSON.stringify(["host", project.questions]);
+    const looking = live.get("host")?.step === "look";
+    const key = JSON.stringify(["host", project.questions, looking]);
     if (key === sideKey) return;
     sideKey = key;
     if (!project.questions.length) {
-      side.innerHTML = `<div class="host-face">${face("host")}</div><p class="host-says">Reading your request</p>`;
+      side.innerHTML = `<div class="host-face">${face("host")}</div><p class="host-says">${looking ? DOING.look : "Reading your request"}</p>`;
       return;
     }
-    const fields = project.questions.map(({ question, options }, number) => `<fieldset><legend>${esc(question)}</legend>
+    const fields = project.questions.map(({ question, options, pictures = [] }, number) => `<fieldset><legend>${esc(question)}</legend>${shots(pictures)}
       <div class="options">${options.map((option) => `<label><input type="radio" name="option-${number}" value="${esc(option)}"><span>${esc(option)}</span></label>`).join("")}</div>
       <input type="text" name="text-${number}" maxlength="300" autocomplete="off" aria-label="${esc(question)}" placeholder="${options.length ? "Or write your own" : "Write your answer"}"></fieldset>`);
     side.innerHTML = `<div class="host-face">${face("host")}</div><form id="questions" class="questions">
@@ -385,7 +428,7 @@
     if (!open) return;
     const lines = project.chat.filter((line) => line.to === id);
     const waiting = project.answering && lines.at(-1)?.who === "you";
-    const key = JSON.stringify([id, lines, waiting, team().length]);
+    const key = JSON.stringify([id, lines, waiting, team().length, project.assets.length]);
     if (key !== threadKey) {
       threadKey = key;
       const about = (line) => {
@@ -401,7 +444,7 @@
       thread.innerHTML = lines
         .map((line) =>
           line.who === "you"
-            ? `<p class="msg you">${about(line)}${esc(line.text)}</p>`
+            ? `<p class="msg you">${about(line)}${shots(line.asset_ids)}${esc(line.text)}</p>`
             : `<div class="msg">${crew.has(line.who) ? face(line.who) : ""}<div><p>${esc(line.text)}</p>${line.offer ? choices(line) : ""}</div></div>`,
         )
         .join("");
@@ -420,12 +463,13 @@
       if (image && picture.getAttribute("src") !== image) picture.src = image;
       $("#tag-text").textContent = `${crew.get(id).name}${index < 0 ? "" : `, draft ${index + 1}`}`;
     }
-    note.placeholder = id ? `Ask ${crew.get(id).name}, or change this poster` : "Ask or say anything";
+    if (attached.length) note.placeholder = "Say what to do with it";
+    else note.placeholder = id ? `Ask ${crew.get(id).name}, or change this poster` : "Ask or say anything";
     const active = stoppable();
     const stop = $("#stop");
     stop.hidden = !active.length;
     stop.textContent = active.every(isStopped) ? "Carry on" : "Stop";
-    $("#send").disabled = !note.value.trim() || project.answering;
+    $("#send").disabled = !canSend();
   }
 
   function stoppable() {
@@ -434,45 +478,131 @@
     return (focus ? [focus] : team().map((one) => one.id)).filter(isActive);
   }
 
+  function complain(text) {
+    $("#notice").textContent = text;
+    $("#notice").hidden = !text;
+  }
+
+  // Returns the answer, or null after telling the client what went wrong.
   async function post(path, body, method = "POST") {
-    const notice = $("#notice");
-    notice.hidden = true;
+    const form = body instanceof FormData;
+    if (!form) complain(""); // the next upload must not hide what was wrong with the last one
     try {
       const response = await fetch(`${root.dataset.url}${path}`, {
         method,
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify(body),
+        headers: { "X-CSRF-Token": csrf, ...(form ? {} : { "Content-Type": "application/json" }) },
+        body: form ? body : JSON.stringify(body),
       });
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
         throw new Error(typeof data.detail === "string" ? data.detail : "That did not work. Please try again.");
       }
       connect();
-      return true;
+      return data;
     } catch (error) {
-      notice.textContent = error.message;
-      notice.hidden = false;
-      return false;
+      complain(error.message);
+      return null;
     }
+  }
+
+  // Images for the next message. They go to the project at once, one after the other.
+
+  const canSend = () =>
+    Boolean(note.value.trim()) && !project?.answering && attached.every((item) => item.asset);
+  let uploads = Promise.resolve();
+
+  function attach(files) {
+    complain("");
+    for (const file of files) {
+      const problem = Images.problem(file);
+      const waiting = attached.filter((item) => !item.asset).length;
+      if (project.assets.length + waiting >= Images.MAX) {
+        complain(`A project can have ${Images.MAX} images at most.`);
+        break;
+      }
+      if (problem) {
+        complain(problem);
+        continue;
+      }
+      const item = { file, asset: null, before: null, removed: false };
+      item.element = Images.preview(file, () => detach(item));
+      item.element.setAttribute("aria-busy", "true");
+      $("#previews").append(item.element);
+      attached.push(item);
+      uploads = uploads.then(() => upload(item));
+    }
+    drawChat();
+    note.focus();
+  }
+
+  async function upload(item) {
+    if (item.removed) return;
+    const known = new Map(project.assets.map((one) => [one.id, one.role]));
+    const body = new FormData();
+    body.append("file", item.file);
+    const asset = await post("/assets", body);
+    if (!asset) {
+      drop(item);
+      return;
+    }
+    // The client may have added the same picture before, for something else.
+    const twin = attached.find((one) => one !== item && one.asset?.id === asset.id);
+    item.before = twin ? twin.before : (known.get(asset.id) ?? null);
+    item.asset = asset;
+    item.element.removeAttribute("aria-busy");
+    if (!project.assets.some((one) => one.id === asset.id)) project.assets.push(asset);
+    if (item.removed) takeBack(item);
+    render();
+  }
+
+  function drop(item) {
+    item.removed = true;
+    attached = attached.filter((one) => one !== item);
+    Images.discard(item.element);
+    drawChat();
+  }
+
+  function detach(item) {
+    drop(item);
+    note.focus();
+    if (item.asset) takeBack(item);
+  }
+
+  /** Leaves the project as it was before this image was added to the message. */
+  function takeBack({ asset, before }) {
+    if (attached.some((one) => one.asset?.id === asset.id)) return;
+    if (before) post(`/assets/${asset.id}`, { role: before }, "PATCH");
+    else {
+      project.assets = project.assets.filter((one) => one.id !== asset.id);
+      post(`/assets/${asset.id}`, {}, "DELETE");
+    }
+    render();
   }
 
   async function send() {
     const text = note.value.trim();
-    if (!text || project.answering) return;
+    if (!canSend()) return;
+    const sent = attached;
+    const asset_ids = [...new Set(sent.map((item) => item.asset.id))];
     const to = room();
     const about = to ? member(to).drafts[draftOf(to)]?.version || 0 : 0;
-    project.chat.push({ id: "", who: "you", to, text, about });
+    project.chat.push({ id: "", who: "you", to, text, about, asset_ids });
     project.answering = true;
     note.value = "";
+    attached = [];
+    $("#previews").replaceChildren();
     grow();
     drawChat();
-    if (await post("/chat", { text, to, about })) {
+    if (await post("/chat", { text, to, about, asset_ids })) {
       delete draft[to]; // show the new draft when it comes
+      for (const item of sent) Images.discard(item.element);
       return;
     }
     project.chat.pop();
     project.answering = false;
     note.value = text;
+    attached = sent;
+    $("#previews").replaceChildren(...sent.map((item) => item.element));
     grow();
     drawChat();
   }
@@ -480,7 +610,7 @@
   function grow() {
     note.style.height = "auto";
     note.style.height = `${note.scrollHeight}px`;
-    $("#send").disabled = !note.value.trim() || project?.answering;
+    $("#send").disabled = !canSend();
   }
 
   // Actions
@@ -567,6 +697,7 @@
     else if (event.target.id === "details") $("#details-text").blur();
   });
   root.addEventListener("change", async (event) => {
+    if (event.target.matches("select.role")) chooseRole(event.target);
     if (event.target.id === "details-text") {
       project.details = event.target.value.trim();
       await post("/details", { text: project.details }, "PUT");
@@ -609,6 +740,7 @@
     let text = "";
     if (project.status === "queued") text = "The studio is opening";
     else if (project.working && project.questions.length) text = "The Host has a question";
+    else if (live.get("host")?.step === "look") text = DOING.look;
     else if (project.working && !count) text = `Warming up${live.has("team") ? `, ${time("team")}` : ""}`;
     else if (count) text = `${ready} of ${count} ready`;
     const status = $("#status");
@@ -673,6 +805,7 @@
     });
   }
 
+  Images.receive(bar, attach);
   connect();
   window.setInterval(tick, 1000);
 })();

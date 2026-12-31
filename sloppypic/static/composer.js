@@ -1,9 +1,6 @@
 (() => {
   "use strict";
 
-  const MAX_FILES = 5;
-  const MAX_BYTES = 10 * 1024 * 1024;
-  const TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
   const $ = (id) => document.getElementById(id);
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const form = $("composer");
@@ -31,73 +28,43 @@
     request.style.height = "auto";
     request.style.height = `${request.scrollHeight}px`;
     send.disabled = sending || !request.value.trim();
+    for (const control of $("previews").querySelectorAll("button, select")) {
+      control.disabled = sending;
+    }
   }
 
   // Images
 
   function addFiles(files) {
     say("");
+    if (sending) return;
     for (const file of files) {
-      if (images.length >= MAX_FILES) {
-        say("You can add 5 images at most.");
+      const problem = Images.problem(file);
+      if (images.length >= Images.MAX) {
+        say(`You can add ${Images.MAX} images at most.`);
         break;
       }
-      if (!TYPES.has(file.type)) say(`${file.name}: use a PNG, JPEG or WebP image.`);
-      else if (file.size > MAX_BYTES) say(`${file.name}: the image must be smaller than 10 MB.`);
+      if (problem) say(problem);
       else addImage(file);
     }
   }
 
-  function addImage(file) {
-    const item = { file, id: null };
-    const url = URL.createObjectURL(file);
-    const element = document.createElement("li");
-    const picture = document.createElement("img");
-    picture.src = url;
-    picture.alt = file.name;
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.setAttribute("aria-label", `Remove ${file.name}`);
-    remove.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>';
-    remove.addEventListener("click", () => {
-      if (sending) return;
+  function addImage(file, role = "auto") {
+    const item = { file, id: null, role: Images.roleSelect(file.name, role, true) };
+    const element = Images.preview(file, () => {
       images = images.filter((other) => other !== item);
-      element.remove();
-      URL.revokeObjectURL(url);
+      Images.discard(element);
       if (item.id) {
         fetch(`/api/uploads/${item.id}`, { method: "DELETE", headers: { "X-CSRF-Token": csrf } });
       }
       request.focus();
     });
-    element.append(picture, remove);
+    element.append(item.role);
     $("previews").append(element);
     images.push(item);
   }
 
-  $("attach").addEventListener("click", () => $("files").click());
-  $("files").addEventListener("change", (event) => {
-    addFiles(event.target.files);
-    event.target.value = "";
-  });
-  document.addEventListener("paste", (event) => {
-    if (!event.clipboardData.files.length) return;
-    event.preventDefault();
-    addFiles(event.clipboardData.files);
-  });
-  document.addEventListener("dragover", (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    form.classList.add("dropping");
-  });
-  document.addEventListener("dragleave", (event) => {
-    if (!event.relatedTarget) form.classList.remove("dropping");
-  });
-  document.addEventListener("drop", (event) => {
-    if (!event.dataTransfer.files.length) return;
-    event.preventDefault();
-    form.classList.remove("dropping");
-    addFiles(event.dataTransfer.files);
-  });
+  Images.receive(form, addFiles);
 
   // Audience
 
@@ -185,24 +152,37 @@
     });
   }
 
-  const saveDraft = () =>
-    drafts("readwrite", (store) =>
+  async function saveDraft() {
+    // Safari's private windows can't keep a File, but they can keep its bytes.
+    const files = await Promise.all(
+      images.map(async ({ file, role }) => ({
+        name: file.name,
+        type: file.type,
+        role: role.value,
+        bytes: await file.arrayBuffer(),
+      })),
+    );
+    await drafts("readwrite", (store) =>
       store.put(
         {
           text: request.value,
           style: chosen().value,
           audience: audience.value,
-          files: images.map((item) => item.file),
+          files,
         },
         "waiting",
       ),
     );
+  }
 
   async function restoreDraft() {
     const draft = await drafts("readonly", (store) => store.get("waiting"));
     if (!draft || request.value) return;
     request.value = draft.text;
-    draft.files.forEach(addImage);
+    for (const one of draft.files) {
+      const older = one instanceof File; // saved before images had roles
+      addImage(older ? one : new File([one.bytes], one.name, { type: one.type }), one.role);
+    }
     const style = [...menu.querySelectorAll("input")].find((input) => input.value === draft.style);
     if (style) style.checked = true;
     showStyle();
@@ -253,6 +233,7 @@
           style: chosen().value,
           audience: audience.value.trim(),
           upload_ids: images.map((item) => item.id),
+          roles: Object.fromEntries(images.map((item) => [item.id, item.role.value])),
         }),
       });
       await drafts("readwrite", (store) => store.delete("waiting")).catch(() => {});

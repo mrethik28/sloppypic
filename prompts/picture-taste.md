@@ -1,0 +1,3 @@
+Every picture marked "for the poster" must appear and be easy to recognize. The client insists on it, so it leads.
+
+Three designers get the same pictures. You must do something else with them than the ideas already taken, not only lay them out differently. For example: one picture alone and huge, repeated as a pattern, part of a drawn scene, continued by the drawing beyond its edge, or cut out with type set around or behind it.

@@ -57,7 +57,7 @@ def fake_studio(monkeypatch, broken=""):
     def render(path, text):
         for suffix in (".png", ".pdf"):
             path.with_suffix(suffix).write_bytes(b"x")
-        return SimpleNamespace(png=path.with_suffix(".png"), issues=[])
+        return SimpleNamespace(png=path.with_suffix(".png"), issues=[], pictures=[])
 
     monkeypatch.setattr(llm, "ask", ask)
     monkeypatch.setattr(poster, "render", render)
@@ -218,9 +218,32 @@ def test_report_before_and_during_a_write(tmp_path):
         "questions": [],
         "details": "",
         "chat": [],
+        "assets": [],
     }
     assert studio.report(tmp_path) == empty
     (tmp_path / pipeline.EVENTS).write_text(
         '{"kind": "researching", "persona": ""}\n{"kind": "rese'
     )
     assert studio.report(tmp_path) == empty | {"ready": True}
+
+
+def test_only_audience_and_facts_are_shown_as_details(tmp_path):
+    questions = [
+        {"question": "Who is it for?", "topic": "audience"},
+        {"question": "When?", "topic": "fact"},
+        {"question": "What mood?", "topic": "direction"},
+        {"question": "How should the photo be used?", "topic": "picture"},
+    ]
+    pipeline.record(tmp_path, "asked", "host", questions=questions, audience="Neighbours")
+    pipeline.record(
+        tmp_path,
+        "answered",
+        "host",
+        answers=[
+            {"question": "Who is it for?", "answer": "Neighbours"},
+            {"question": "When?", "answer": "Saturday"},
+            {"question": "What mood?", "answer": "Warm"},
+            {"question": "How should the photo be used?", "answer": "In the poster"},
+        ],
+    )
+    assert studio.report(tmp_path)["details"] == "Neighbours, Saturday"

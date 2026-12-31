@@ -25,6 +25,7 @@ USER app
 ENV PATH="/app/.venv/bin:$PATH" \
     SLOPPYPIC_BYOK_ONLY=1 \
     SLOPPYPIC_DATABASE=/data/sloppypic.db \
+    SLOPPYPIC_MODELS=/data/models \
     SLOPPYPIC_RUNS_DIR=/data/runs
 VOLUME /data
 EXPOSE 8000

@@ -1,4 +1,4 @@
-import { boxOf, coversPoster, isSvg, isSvgText } from "./geometry";
+import { boxOf, coversPoster, isHtmlGroup, isImage, isSvg, isSvgText } from "./geometry";
 
 /** Elements that define things but draw nothing themselves. */
 const UNSEEN = new Set([
@@ -9,6 +9,9 @@ const SHAPES: Record<string, string> = {
   g: "Group", rect: "Rectangle", circle: "Circle", ellipse: "Ellipse", line: "Line", polyline: "Line",
   polygon: "Shape", path: "Shape", use: "Copy", svg: "Drawing",
 };
+
+/** What the client calls each picture, by asset id. */
+export const assetNames = new Map<string, string>();
 
 const seen = (element: Element) => !UNSEEN.has(element.localName.toLowerCase());
 const isCanvas = (element: Element) => element.localName === "svg" && element.parentElement?.localName === "body";
@@ -39,13 +42,14 @@ const readable = (id: string) => {
 export function nameOf(element: Element): string {
   const given = element.getAttribute("data-name");
   if (given) return given;
+  if (isImage(element)) return assetNames.get(element.getAttribute("data-asset")!) ?? "Picture";
   if (isText(element)) return element.textContent!.replace(/\s+/g, " ").trim() || "Empty text";
   if (element.id) return readable(element.id);
   if (element.localName === "use") {
     const link = element.getAttribute("href") ?? element.getAttribute("xlink:href") ?? "";
     return link.length > 1 ? `${readable(link.slice(1))} copy` : "Copy";
   }
-  return SHAPES[element.localName] ?? "Part";
+  return isHtmlGroup(element) ? "Group" : SHAPES[element.localName] ?? "Part";
 }
 
 /** From the top part down to `element`, or an empty list if it is not a part. */
@@ -73,6 +77,11 @@ export function pathAt(doc: Document, x: number, y: number): Element[] {
     if (box && !coversPoster(box)) return path;
   }
   return [];
+}
+
+/** A picture that fills the poster. A click finds it when nothing else is there. */
+export function backdropAt(doc: Document, x: number, y: number): Element | null {
+  return doc.elementsFromPoint(x, y).find((e) => isImage(e) && !isLocked(pathTo(e, doc))) ?? null;
 }
 
 /** What a click selects: a part of the open group, or else the largest part that is no background. */

@@ -7,7 +7,7 @@ You are the art director of this poster. You wrote the brief, and someone else b
 
 # Your brief
 {brief}
-
+{pictures}
 # How it had to be drawn
 {style}
 

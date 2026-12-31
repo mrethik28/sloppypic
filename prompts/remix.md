@@ -10,7 +10,7 @@ You are the art director for one poster. You start from existing work and make s
 
 # Your task
 {task}
-
+{pictures}
 # How it must be drawn
 {style}
 

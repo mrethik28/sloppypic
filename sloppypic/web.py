@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -21,10 +22,13 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
+
+from . import assets
+from .intake import MAX_IMAGES
 
 MAX_REQUEST_LENGTH = 10_000
 MAX_STYLE_LENGTH = 500
@@ -33,7 +37,6 @@ MAX_AUDIENCE_LENGTH = 300
 MAX_ANSWER_LENGTH = 300
 MAX_DETAILS_LENGTH = 1_000
 LIVE_EVERY = 0.4  # seconds between two looks at a running job
-MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
 MAX_JOBS_GLOBAL = 4
 POSTER_FILENAME = re.compile(r"(poster|v\d+)\.(html|png|pdf)")
@@ -58,6 +61,7 @@ class ProjectRequest(BaseModel):
     style: str = ""
     audience: str = Field(default="", max_length=MAX_AUDIENCE_LENGTH)
     upload_ids: list[str] = []
+    roles: dict[str, Literal["auto", "use", "inspire"]] = {}
 
 
 class Steer(BaseModel):
@@ -75,6 +79,7 @@ class Message(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_NOTE_LENGTH)
     to: str = ""
     about: int = Field(default=0, ge=0)
+    asset_ids: list[str] = Field(default=[], max_length=MAX_IMAGES)
 
 
 class Choice(BaseModel):
@@ -293,9 +298,15 @@ def _posters(row: Any) -> list[dict[str, Any]]:
 
 
 def _project_json(row: Any, jobs: JobManager) -> dict[str, Any]:
+    from .asset_routes import shown
+    from .pipeline import CHAT, json_lines
     from .studio import report
 
-    said = report(Path(row["run_dir"]))
+    run_dir = Path(row["run_dir"])
+    said = report(run_dir)
+    sent = {line["id"]: line.get("asset_ids", []) for line in json_lines(run_dir / CHAT)}
+    said["chat"] = [{**line, "asset_ids": sent[line["id"]]} for line in said["chat"]]
+    pictures = [shown(row["id"], run_dir, card) for card in assets.cards(run_dir)]
     active = row["status"] in {"queued", "running"}
     if row["audience"] and not said["details"]:
         said["details"] = row["audience"]
@@ -308,13 +319,18 @@ def _project_json(row: Any, jobs: JobManager) -> dict[str, Any]:
         "error": row["error"],
         "created_at": row["created_at"],
         "posters": _posters(row),
+        # Projects made before images had roles.
         "references": [
             f"/api/projects/{row['id']}/references/{path.name}"
-            for path in sorted(Path(row["run_dir"]).glob("reference-*"))
+            for path in sorted(run_dir.glob("reference-*"))
         ],
         "working": active or jobs.changing(row["id"]),
         "answering": jobs.answering(row["id"]),
         **said,
+        "assets": [
+            {key: picture[key] for key in ("id", "name", "role", "url", "thumb")}
+            for picture in pictures
+        ],
     }
 
 
@@ -331,10 +347,12 @@ def _validate_project(data: ProjectRequest) -> tuple[str, str, list[str]]:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"Keep the style under {MAX_STYLE_LENGTH} characters."
         )
-    if len(data.upload_ids) > MAX_UPLOADS:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Use at most {MAX_UPLOADS} images.")
+    if len(data.upload_ids) > MAX_IMAGES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Use at most {MAX_IMAGES} images.")
     if len(set(data.upload_ids)) != len(data.upload_ids):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Remove duplicate image uploads.")
+    if not set(data.roles) <= set(data.upload_ids):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown image in roles.")
     for upload_id in data.upload_ids:
         try:
             uuid.UUID(upload_id)
@@ -345,7 +363,7 @@ def _validate_project(data: ProjectRequest) -> tuple[str, str, list[str]]:
 
 def create_app(database: Path | None = None, runs_dir: Path | None = None) -> FastAPI:
     """Create the application, initializing authentication and all feature routers."""
-    from . import auth, editor, intake
+    from . import asset_routes, auth, editor, intake
 
     database = database or Path(os.environ.get("SLOPPYPIC_DATABASE", "sloppypic.db"))
     runs_dir = runs_dir or Path(os.environ.get("SLOPPYPIC_RUNS_DIR", "runs"))
@@ -400,9 +418,11 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
     app = FastAPI(title="SloppyPic", lifespan=lifespan)
     app.state.jobs = jobs
     app.state.runs_dir = runs_dir
+    app.state.library = library = database.parent / "library"  # one folder per user
     app.include_router(auth.router)
     app.include_router(intake.router)
     app.include_router(editor.router)
+    app.include_router(asset_routes.router)
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
 
@@ -415,7 +435,11 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             return _project(connection, project_id, user.id)
 
     def environment_of(user: Any) -> dict[str, str]:
-        return {**os.environ, **user.model_environment()}
+        return {
+            **os.environ,
+            **user.model_environment(),
+            "SLOPPYPIC_LIBRARY": str(library / str(user.id)),
+        }
 
     def command_line(*words: str) -> list[str]:
         return [sys.executable, "-m", "sloppypic.cli", *words]
@@ -456,6 +480,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                 "text": wish["note"],
             }
             line |= {"version": seen, "final": final, "redraw": wish["redraw"]}
+            line["asset_ids"] = wish.get("asset_ids", [])  # the pipeline knows which ones are meant
             with (run_dir / STEERING).open("a") as file:
                 file.write(json.dumps(line, ensure_ascii=False) + "\n")
             return line["id"]
@@ -539,11 +564,11 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         project_id = str(uuid.uuid4())
         run_dir = runs_dir / project_id
         try:
+            environment = environment_of(user)
             run_dir.mkdir(parents=True)
-            images = consume_uploads(upload_ids, user.id, run_dir)
+            consume_uploads(upload_ids, user.id, run_dir, data.roles, library / str(user.id))
             request_path = run_dir / "request.txt"
             request_path.write_text(request_text + "\n")
-            environment = environment_of(user)
             created_at = datetime.now(UTC).isoformat()
             with closing(connect()) as connection:
                 connection.execute(
@@ -566,14 +591,13 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             command = command_line(
                 "make", "--ask", "--file", str(request_path), "--out", str(run_dir)
             )
-            for image in images:
-                command.extend(("--image", str(image)))
             if style:
                 command.extend(("--style", style))
             if audience := data.audience.strip():
                 command.append(f"--audience={audience}")
-        except ValueError as error:  # a missing API key or an expired image, worded for the user
+        except ValueError as error:  # a missing API key or a bad image, worded for the user
             jobs.release(user.id)
+            shutil.rmtree(run_dir, ignore_errors=True)
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
         except Exception:
             jobs.release(user.id)
@@ -710,6 +734,9 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         drafts = [draft["version"] for draft in member["drafts"]] if member else []
         if data.about and data.about not in drafts:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "This draft does not exist.")
+        pictures = list(dict.fromkeys(data.asset_ids))
+        if not {card["id"] for card in assets.cards(run_dir)}.issuperset(pictures):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "An image is not in this project.")
         try:
             environment = environment_of(user)
         except ValueError as error:
@@ -717,7 +744,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         if jobs.answering(project_id):
             raise HTTPException(status.HTTP_409_CONFLICT, "Wait for the answer first.")
         final = drafts[member["final"]] if member and member["final"] is not None else 0
-        message = chat(run_dir, "you", text, to=data.to, about=data.about)
+        message = chat(run_dir, "you", text, to=data.to, about=data.about, asset_ids=pictures)
 
         def act() -> None:
             lines = json_lines(run_dir / CHAT)
@@ -835,10 +862,10 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
         return FileResponse(path)
 
-    @app.get("/api/projects/{project_id}/files/{file_path:path}")
+    @app.get("/api/projects/{project_id}/files/{file_path:path}", response_class=Response)
     def project_file(
         project_id: str, file_path: str, user: Annotated[Any, Depends(_user)]
-    ) -> FileResponse:
+    ) -> Response:
         from .auth import connect
 
         with closing(connect()) as connection:
@@ -857,6 +884,9 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
         # A poster is written by a model, so its HTML may not act as part of this site.
         headers = {"Content-Security-Policy": "sandbox"} if path.suffix == ".html" else None
+        if path.suffix == ".html" and assets.used(html := path.read_text()):
+            # A downloaded poster has no folder with pictures next to it.
+            return HTMLResponse(assets.inline(html, run_dir), headers=headers)
         return FileResponse(path, headers=headers)
 
     return app

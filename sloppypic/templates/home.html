@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_personas.html" import avatar %}
-{% block scripts %}<script src="/static/composer.js" defer></script>{% endblock %}
+{% block scripts %}<script src="/static/images.js" defer></script><script src="/static/composer.js" defer></script>{% endblock %}
 {% block content %}
 <section class="ask">
   <h1>What goes on the wall?</h1>
@@ -9,7 +9,7 @@
       {% for name in ["reducer", "storyteller", "maximalist", "typographer"] %}{{ avatar(name) }}{% endfor %}
     </div>
     <div class="bar">
-      <ul id="previews" class="previews" aria-label="Reference images"></ul>
+      <ul id="previews" class="previews" aria-label="Your images"></ul>
       <label class="visually-hidden" for="request">Describe your poster</label>
       <textarea id="request" rows="2" maxlength="10000" placeholder="A jazz night on 19 January at Hobart Rd. Maybe with an instrument." aria-describedby="composer-hint"></textarea>
       <div class="bar-tools">
@@ -17,7 +17,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           <span>Add images</span>
         </button>
-        <input id="files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+        <input id="files" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple hidden>
         <div class="style-picker">
           <button id="style-button" class="tool" type="button" aria-expanded="false" aria-controls="style-menu">
             <span class="visually-hidden">Art style: </span><span id="style-label">Style</span>
@@ -56,7 +56,7 @@
         </button>
       </div>
     </div>
-    <p id="composer-hint" class="hint">Three designers make one poster each. Paste or drop up to 5 images for reference.</p>
+    <p id="composer-hint" class="hint">Three designers make one poster each. Add up to 12 photos, logos or sketches.</p>
     <p id="message" class="notice" role="alert" hidden></p>
   </form>
 </section>

@@ -3,9 +3,12 @@
 import json
 import re
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from . import assets
 from .pipeline import (
     CHAT,
     DETAILS,
@@ -28,6 +31,13 @@ STAGES = {
     "finished": "done",
     "failed": "failed",
 }
+
+PREVIEW = 400  # px, the longest side of a picture in a drawing that is still being made
+# An image element, also one that ends in the middle. A quoted value may hold ">".
+_IMAGE = re.compile(
+    r"""<(?:img|image)\b(?:[^>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*(>|$)""", re.IGNORECASE
+)
+_makers = ThreadPoolExecutor(2)
 
 
 def designers() -> list[dict[str, str]]:
@@ -95,7 +105,8 @@ def conversation(run_dir: Path) -> list[dict[str, Any]]:
     for line in lines:
         offer = line["who"] == STUDIO and line.get("change", False) and line["id"] not in settled
         said.append(
-            {key: line.get(key) for key in ("id", "who", "to", "text", "about")} | {"offer": offer}
+            {key: line.get(key) for key in ("id", "who", "to", "text", "about")}
+            | {"offer": offer, "asset_ids": line.get("asset_ids", [])}
         )
     return said
 
@@ -108,7 +119,8 @@ def report(run_dir: Path) -> dict[str, Any]:
     known: list[str] = []
     for event in json_lines(run_dir / EVENTS):
         kind, who = event["kind"], event.get("persona", "")
-        if who in {HOST, TEAM}:
+        # Looking at pictures can happen for a chat message while the team is stopped.
+        if who in {HOST, TEAM} and kind not in {"looking", "looked"}:
             paused = kind == "paused"
         if kind == "asked":
             asked, questions, known = True, event["questions"], [event["audience"]]
@@ -149,6 +161,10 @@ def report(run_dir: Path) -> dict[str, Any]:
         if details.exists()
         else ", ".join(dict.fromkeys(filter(None, known))),
         "chat": conversation(run_dir),
+        "assets": [
+            {key: known[key] for key in ("id", "role", "name", "described")}
+            for known in assets.cards(run_dir)
+        ],
     }
 
 
@@ -197,7 +213,33 @@ def _page(value: Any) -> dict[str, str] | None:
     return {"heading": value["heading"], "text": text}
 
 
-def _now(state: dict[str, Any]) -> dict[str, Any]:
+def _embedded(tag: str, run_dir: Path) -> str:
+    placed, problems = assets.place(tag, run_dir)
+    return "" if problems else assets.inline(placed, run_dir, PREVIEW)
+
+
+@lru_cache(maxsize=64)
+def _picture(tag: str, run_dir: Path) -> Future[str]:
+    """One image element with a light copy of its picture inside. The page looks every second."""
+    return _makers.submit(_embedded, tag, run_dir)
+
+
+def _drawing(html: str, run_dir: Path) -> str:
+    """A half-written poster that can show its pictures without loading files."""
+
+    def embed(match: re.Match) -> str:
+        if not match[1]:
+            return ""  # the model is still writing this element
+        try:
+            # Cutting out a background can take long. Until then the drawing goes on without it.
+            return _picture(match[0], run_dir).result(timeout=0.5)
+        except Exception:  # noqa: BLE001 - a missing picture must not end the live view
+            return ""
+
+    return _IMAGE.sub(embed, html)
+
+
+def _now(state: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     """What to show of the model output a designer is writing. The research stays private."""
     step, text = state["step"], state["text"]
     now: dict[str, Any] = {"step": step, "since": state["since"]}
@@ -209,7 +251,8 @@ def _now(state: dict[str, Any]) -> dict[str, Any]:
         now["pages"] = [page] if page else []
     elif step == "draw":
         start = re.search(r"<!doctype html|<html", text, re.IGNORECASE)
-        now["html"] = text[start.start() :].split("```")[0] if start and "<body" in text else ""
+        html = text[start.start() :].split("```")[0] if start and "<body" in text else ""
+        now["html"] = _drawing(html, run_dir)
     elif step == "change" and state["size"]:
         now["percent"] = min(95, 100 * len(text.encode()) // state["size"])
     return now
@@ -220,7 +263,7 @@ def live(run_dir: Path) -> dict[str, dict[str, Any]]:
     found = {}
     for path in (run_dir / LIVE).glob("*.json"):
         try:
-            found[path.stem] = _now(json.loads(path.read_text()))
+            found[path.stem] = _now(json.loads(path.read_text()), run_dir)
         except FileNotFoundError:  # the designer finished between the two reads
             continue
     return found

@@ -7,7 +7,7 @@ You are talking with your client in a chat about their poster.
 
 # Your poster
 {poster}
-
+{pictures}
 # The conversation so far
 {thread}
 

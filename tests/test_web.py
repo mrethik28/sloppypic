@@ -163,7 +163,7 @@ def test_lifecycle_command_environment_and_gallery(client_factory):
     assert wait_for(client, project_id, "complete")["posters"] == []
 
     command, kwargs = calls[0]
-    assert command[:5] == [sys.executable, "-m", "sloppypic.cli", "make", "--file"]
+    assert command[:5] == [sys.executable, "-m", "sloppypic.cli", "make", "--ask"]
     assert command[command.index("--style") + 1] == "screen print"
     assert command[command.index("--image") + 1].endswith(f"{upload_id}.png")
     assert kwargs["env"]["SLOPPYPIC_API_KEY"] == "secret-1"
@@ -453,3 +453,44 @@ def test_stream_follows_the_job_to_its_end(client_factory):
     assert states[-1] == "complete"
     lives = [json.loads(e[1][6:]) for e in events if e[0] == "event: live"]
     assert lives[0]["reducer"]["text"] == "I see a horn"
+
+
+def test_answers_are_taken_once_while_questions_are_open(client_factory):
+    asked, finish = threading.Event(), threading.Event()
+    folders = []
+
+    def runner(command, **kwargs):
+        assert "--ask" in command
+        run_dir = Path(command[command.index("--out") + 1])
+        folders.append(run_dir)
+        question = {"topic": "fact", "question": "When?", "options": []}
+        event = {"kind": "asked", "persona": "host", "audience": "", "questions": [question] * 2}
+        assert finish.wait(3)
+        finish.clear()
+        (run_dir / "events.jsonl").write_text(json.dumps(event) + "\n")
+        asked.set()
+        assert finish.wait(3)
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    project_id = post(client).json()["id"]
+
+    def answer(answers, user_id=1, csrf="test-token"):
+        return client.post(
+            f"/api/projects/{project_id}/answers",
+            json={"answers": answers},
+            headers={"X-User-Id": str(user_id), "X-CSRF-Token": csrf},
+        ).status_code
+
+    assert answer({"0": "8 pm"}) == 409  # nothing was asked yet
+    finish.set()
+    assert asked.wait(2)
+    assert answer({"0": "8 pm"}, user_id=2) == 404
+    assert answer({"0": "8 pm"}, csrf="wrong") == 403
+    assert answer({"2": "8 pm"}) == 400
+    assert answer({"0": "x" * 301}) == 422
+    assert answer({"0": " 8 pm "}) == 202
+    assert answer({"0": "9 pm"}) == 409
+    assert json.loads((folders[0] / "answers.json").read_text()) == {"0": "8 pm"}
+    finish.set()
+    wait_for(client, project_id, "complete")

@@ -30,6 +30,7 @@ MAX_REQUEST_LENGTH = 10_000
 MAX_STYLE_LENGTH = 500
 MAX_NOTE_LENGTH = 2_000
 MAX_AUDIENCE_LENGTH = 300
+MAX_ANSWER_LENGTH = 300
 LIVE_EVERY = 0.4  # seconds between two looks at a running job
 MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
@@ -64,6 +65,14 @@ class Steer(BaseModel):
     personas: list[str] = Field(min_length=1, max_length=4)
     action: Literal["pause", "say", "resume"]
     text: str = Field(default="", max_length=MAX_NOTE_LENGTH)
+
+
+class Answers(BaseModel):
+    """Answers by question number. A question without an answer was skipped."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answers: dict[int, Annotated[str, Field(max_length=MAX_ANSWER_LENGTH)]]
 
 
 class JobLimit(HTTPException):
@@ -377,6 +386,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                 "-m",
                 "sloppypic.cli",
                 "make",
+                "--ask",
                 "--file",
                 str(request_path),
                 "--out",
@@ -439,6 +449,35 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
 
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
+
+    @app.post("/api/projects/{project_id}/answers", status_code=status.HTTP_202_ACCEPTED)
+    def answer(
+        request: Request,
+        project_id: str,
+        data: Answers,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, bool]:
+        """Hands the client's answers to the host, who waits for them in the pipeline."""
+        from .auth import connect, validate_csrf
+        from .pipeline import ANSWERS
+        from .studio import report
+
+        validate_csrf(request, csrf)
+        with closing(connect()) as connection:
+            row = _project(connection, project_id, user.id)
+        run_dir = Path(row["run_dir"])
+        questions = report(run_dir)["questions"]
+        path = run_dir / ANSWERS
+        if row["status"] != "running" or not questions or path.exists():
+            raise HTTPException(status.HTTP_409_CONFLICT, "The designers have already started.")
+        if not set(range(len(questions))).issuperset(data.answers):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown question.")
+        given = {number: text.strip() for number, text in data.answers.items()}
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(given, ensure_ascii=False))
+        part.replace(path)
+        return {"started": True}
 
     @app.post("/api/projects/{project_id}/steer", status_code=status.HTTP_202_ACCEPTED)
     def steer(

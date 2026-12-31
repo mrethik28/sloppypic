@@ -145,7 +145,12 @@ def test_audience_guides_every_step_but_is_not_a_fact_to_print(monkeypatch, tmp_
 
 
 def test_report_before_and_during_a_write(tmp_path):
-    assert studio.report(tmp_path) == {"messages": [], "team": [], "paused": False}
+    assert studio.report(tmp_path) == {
+        "messages": [],
+        "team": [],
+        "paused": False,
+        "questions": [],
+    }
     (tmp_path / pipeline.EVENTS).write_text(
         '{"kind": "researching", "persona": ""}\n{"kind": "rese'
     )

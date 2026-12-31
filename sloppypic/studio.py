@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .pipeline import EVENTS, LIVE, PERSONAS, TEAM, card, json_lines
+from .pipeline import EVENTS, HOST, LIVE, PERSONAS, TEAM, card, json_lines
 
 STAGES = {
     "thinking": "idea",
@@ -61,6 +61,23 @@ def _says(event: dict[str, Any]) -> list[dict[str, Any]]:
             "resumed": "The designers carried on with the research.",
         }.get(kind)
         return [{"who": "studio", "text": text, "now": True}] if text else []
+    if kind == "asked":
+        known = f"I understand this is for: {event['audience']}." if event["audience"] else ""
+        if not event["questions"]:
+            return [{"who": who, "text": f"{known} I have what I need, so we can start.".strip()}]
+        count = len(event["questions"])
+        ask = "One quick question" if count == 1 else f"{count} quick questions"
+        return [{"who": who, "text": f"{known} {ask} before the designers start.".strip()}]
+    if kind == "answered":
+        reply = {
+            "answered": "Thank you. The designers start now.",
+            "skipped": "No problem. The designers start with what you gave us.",
+            "late": "I did not hear from you, so the designers start with what you gave us.",
+            "note": "Thank you. The designers start with that.",
+        }[event["how"]]
+        said = [f"{answer['question']} {answer['answer']}" for answer in event["answers"]]
+        lines = [{"who": "you", "text": "", "items": said, "to": [who]}] if said else []
+        return [*lines, {"who": who, "text": reply, "now": True}]
     if kind == "paused":
         return [{"who": who, "text": "I stopped. What should I do differently?", "now": True}]
     if kind == "resumed":
@@ -105,14 +122,17 @@ def report(run_dir: Path) -> dict[str, Any]:
     messages: list[dict[str, Any]] = []
     team: dict[str, dict[str, Any]] = {}
     paused = False
+    questions: list[dict[str, Any]] = []
     heard = set()
     for event in json_lines(run_dir / EVENTS):
         if event["kind"] == "steered" and event["id"] not in heard:
             heard.add(event["id"])  # a note to everyone reaches three designers but was said once
             messages.append({"who": "you", "text": event["text"], "to": event["to"]})
         messages += _says(event)
-        if event.get("persona") == TEAM:
+        if event.get("persona") in {HOST, TEAM}:
             paused = event["kind"] == "paused"
+        if event["kind"] in {"asked", "answered"}:
+            questions = event.get("questions", [])
         if event["kind"] == "researched":
             team = {p["name"]: {"id": p["name"], "stage": "waiting"} for p in event["personas"]}
         member = team.get(event.get("persona", ""))
@@ -125,7 +145,12 @@ def report(run_dir: Path) -> dict[str, Any]:
             member.update(title=event["title"], styles=event["styles"], colors=colors)
         if "version" in event:
             member["draft"] = event["version"]
-    return {"messages": messages, "team": list(team.values()), "paused": paused}
+    return {
+        "messages": messages,
+        "team": list(team.values()),
+        "paused": paused,
+        "questions": questions,
+    }
 
 
 def partial_json(text: str) -> dict[str, Any]:

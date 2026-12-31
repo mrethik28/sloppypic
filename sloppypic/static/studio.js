@@ -12,6 +12,7 @@
     failed: "This poster did not finish",
   };
   const DOING = {
+    intake: "Reading your request",
     research: "Researching",
     idea: "Thinking of ideas",
     facts: "Checking the facts",
@@ -71,7 +72,9 @@
   function bubble(line) {
     if (line.who === "you") {
       const box = make("div", "bubble you");
-      box.append(make("small", "", `To ${names([line.to].flat())}`), make("p", "", line.text));
+      box.append(make("small", "", `To ${names([line.to].flat())}`));
+      if (line.text) box.append(make("p", "", line.text));
+      for (const item of line.items || []) box.append(make("p", "", item));
       return box;
     }
     const person = crew.get(line.who);
@@ -371,7 +374,7 @@
   }
 
   function showSteer() {
-    steer.hidden = !isRunning();
+    steer.hidden = !isRunning() || project.questions.length > 0;
     if (steer.hidden) return;
     const ids = reachable();
     if ([...target.children].map((face) => face.dataset.id).join() !== ids.join()) {
@@ -463,8 +466,95 @@
     if (!event.repeat) steer.requestSubmit();
   });
 
+  // Questions from the host
+
+  const form = $("questions");
+  const title = document.title;
+
+  function showQuestions() {
+    const open = isRunning() ? project.questions : [];
+    const key = JSON.stringify(open);
+    if (form.dataset.key === key) return;
+    form.dataset.key = key;
+    form.hidden = !open.length;
+    document.title = open.length ? `Question for you · ${title}` : title;
+    if (!open.length) {
+      form.replaceChildren();
+      return;
+    }
+    const parts = open.map((question, number) => {
+      const group = make("fieldset");
+      group.append(make("legend", "", question.question));
+      const other = make("input");
+      other.type = "text";
+      other.name = `text-${number}`;
+      other.maxLength = 300;
+      other.autocomplete = "off";
+      other.placeholder = question.options.length ? "Or write your own" : "Write your answer";
+      other.setAttribute("aria-label", question.question);
+      const options = make("div", "options");
+      for (const option of question.options) {
+        const label = make("label");
+        const radio = make("input");
+        radio.type = "radio";
+        radio.name = `option-${number}`;
+        radio.value = option;
+        radio.addEventListener("change", () => (other.value = ""));
+        label.append(radio, make("span", "", option));
+        options.append(label);
+      }
+      other.addEventListener("input", () => {
+        const picked = group.querySelector("input:checked");
+        if (picked && other.value) picked.checked = false;
+      });
+      group.append(options, other);
+      return group;
+    });
+    const go = make("button", "button", "Start the posters");
+    const skip = make("button", "skip", "Skip and start");
+    skip.type = "button";
+    skip.addEventListener("click", () => sendAnswers({}));
+    const actions = make("div", "question-actions");
+    actions.append(go, skip);
+    const wait = make("p", "hint", "Without an answer, the designers start after 5 minutes.");
+    form.replaceChildren(...parts, actions, wait);
+  }
+
+  async function sendAnswers(answers) {
+    const buttons = form.querySelectorAll("button");
+    buttons.forEach((button) => (button.disabled = true));
+    form.querySelector(".notice")?.remove();
+    try {
+      const response = await fetch(`${root.dataset.url}/answers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ answers }),
+      });
+      if (response.ok) return;
+      const body = await response.json().catch(() => ({}));
+      throw new Error(typeof body.detail === "string" ? body.detail : "Your answers were not sent.");
+    } catch (error) {
+      const problem = make("p", "notice", error.message);
+      problem.setAttribute("role", "alert");
+      form.append(problem);
+      buttons.forEach((button) => (button.disabled = false));
+    }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const answers = {};
+    project.questions.forEach((_, number) => {
+      const answer = (data.get(`text-${number}`) || data.get(`option-${number}`) || "").trim();
+      if (answer) answers[number] = answer;
+    });
+    sendAnswers(answers);
+  });
+
   function render() {
     const running = isRunning();
+    showQuestions();
     settle();
     showSteer();
     root.dataset.status = project.status;
@@ -479,6 +569,8 @@
     const ready = project.posters.length;
     if (project.status === "queued") status.textContent = "The designers are coming in…";
     else if (!running) status.textContent = ready ? `${ready} of ${team.length} posters ready` : "";
+    else if (project.questions.length) status.textContent = "The Host has a question for you.";
+    else if (!project.messages.length) status.textContent = "The Host is reading your request.";
     else if (!team.length) status.textContent = "Research comes first: wordplay, symbols and clichés.";
     else status.textContent = `${ready} of ${team.length} posters ready. You can leave and come back.`;
     const problem =

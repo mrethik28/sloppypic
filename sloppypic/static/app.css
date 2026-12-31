@@ -160,6 +160,7 @@ img { display: block; max-width: 100%; }
 .line.follow .bubble { grid-column: 2; }
 .bubble { justify-self: start; max-width: 54ch; padding: 12px 16px; border-radius: 16px; color: var(--ink); overflow-wrap: anywhere; }
 .reducer > .bubble { background: var(--reducer); }
+.host > .bubble { background: var(--sun); }
 .storyteller > .bubble { background: var(--storyteller); }
 .typographer > .bubble { background: var(--typographer); }
 .maximalist > .bubble { background: var(--maximalist); }
@@ -183,11 +184,30 @@ img { display: block; max-width: 100%; }
 
 @keyframes ponder { from { transform: rotate(-4deg); } to { transform: rotate(4deg); } }
 .live { display: grid; gap: 14px; }
+.questions { margin-left: 64px; padding: 20px; border-radius: 16px; background: #fff; color: var(--ink); color-scheme: light; animation: enter .4s var(--ease); }
+.questions :focus-visible { outline-color: #17624a; }
+.questions fieldset { gap: 0; margin-bottom: 20px; }
+.questions legend { margin-bottom: 10px; font-size: 1.0625rem; }
+.options { display: flex; flex-wrap: wrap; gap: 8px; }
+.options:not(:empty) { margin-bottom: 8px; }
+.options label { position: relative; }
+.options input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.options span { display: flex; align-items: center; min-height: 44px; padding: 8px 14px; border: 2px solid #7d8f86; border-radius: 12px; line-height: 1.3; font-weight: 600; }
+.options label:hover span { background: #eef3ef; }
+.options :checked + span { border-color: #17624a; background: #17624a; color: #fff; }
+.options :focus-visible + span { outline: 3px solid #17624a; outline-offset: 3px; }
+.questions input[type="text"] { width: 100%; min-height: 44px; padding: 0 12px; border: 2px solid #7d8f86; border-radius: 10px; background: #fff; }
+.question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.question-actions button:disabled { opacity: .5; }
+.skip { min-height: 44px; padding: 0; border: 0; background: none; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
+.questions .hint { margin-top: 12px; color: var(--ink-soft); font-size: .875rem; }
+.questions .notice { margin-top: 12px; }
 .live-line .avatar { animation: ponder 1.8s ease-in-out infinite alternate; }
 .live-line .pupils { transform: translate(2px, -3px); }
 .live-line > .bubble { width: 100%; }
 .live-line:not(.note) > .bubble { background: none; border: 2px solid; color: var(--chalk); }
 .live-line.reducer > .bubble { border-color: var(--reducer); }
+.live-line.host > .bubble { border-color: var(--sun); }
 .live-line.storyteller > .bubble { border-color: var(--storyteller); }
 .live-line.typographer > .bubble { border-color: var(--typographer); }
 .live-line.maximalist > .bubble { border-color: var(--maximalist); }
@@ -263,6 +283,9 @@ legend { margin-bottom: 8px; font-weight: 700; }
 @media (max-width: 900px) {
   .studio { display: flex; flex-direction: column-reverse; justify-content: flex-end; height: auto; }
   .talk-scroll { padding: 24px var(--gutter) 32px; overflow: visible; }
+  .questions { margin-left: 0; }
+  /* While the host asks, the empty wall would push the questions off the screen. */
+  .studio:has(.questions:not([hidden])) .easel-row { display: none; }
   .steer.bar { position: sticky; z-index: 4; bottom: 12px; margin: 0 var(--gutter) 12px; box-shadow: 0 6px 30px rgb(4 24 17 / 45%); }
   .stop { padding: 0 4px; font-size: .8125rem; line-height: 1.2; }
   .easels { padding: 16px 0 24px; overflow: visible; }

@@ -19,6 +19,9 @@ def main() -> None:
     )
     new.add_argument("--style", choices=STYLES, default="", help="use this style for every poster")
     new.add_argument("--audience", default="", help="who the poster is for")
+    new.add_argument(
+        "--ask", action="store_true", help="ask questions first; the web app collects the answers"
+    )
     new.add_argument("--fuse", action="store_true", help="fuse two styles in each poster")
 
     again = commands.add_parser("remix", help="make a new version of a finished poster")
@@ -46,6 +49,7 @@ def main() -> None:
             images=args.image,
             style=args.style,
             audience=args.audience,
+            ask_client=args.ask,
         )
         sys.exit(any("error" in result for result in results))
 

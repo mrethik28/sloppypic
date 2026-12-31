@@ -19,6 +19,9 @@ EVENTS = "events.jsonl"
 STEERING = "steering.jsonl"
 TEAM = "team"  # a steering line for every designer
 LIVE = "live"  # a folder with what each designer is writing right now
+HOST = "host"  # speaks with the client before the designers start
+ANSWERS = "answers.json"
+ANSWER_LIMIT = 300  # seconds the host waits for answers
 PAUSE_LIMIT = 180  # seconds a stopped designer waits before carrying on
 POLISH_ROUNDS = 2
 FIX_ROUNDS = 2
@@ -38,6 +41,18 @@ def _object(**properties: dict) -> dict:
 
 
 TEXT = {"type": "string"}
+INTAKE = _object(
+    audience=TEXT,
+    questions={
+        "type": "array",
+        "items": _object(
+            topic={"type": "string", "enum": ["audience", "fact", "direction"]},
+            question=TEXT,
+            options=_texts(),
+        ),
+    },
+)
+WHO_FOR = {"topic": "audience", "question": "Who is this poster for?", "options": []}
 RESEARCH = _object(
     facts=_texts(),
     missing=_texts(),
@@ -188,6 +203,7 @@ class Run:
     images: list[Path] = field(default_factory=list)
     style: str = ""
     audience: str = ""
+    answers: list[dict] = field(default_factory=list)
     cost: float = 0.0
     started: float = field(default_factory=time.monotonic)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -242,7 +258,11 @@ class Run:
                 f"Target audience: {self.audience}\nChoose the idea, language, references, tone "
                 "and type size for these readers. This is guidance, not text for the poster."
             )
-        if notes := self._notes.get(TEAM, []) + self._notes.get(who, []):
+        if self.answers:
+            told = [f"{answer['question']} {answer['answer']}" for answer in self.answers]
+            parts.append(f"The client answered these questions:\n{bullets(told)}")
+        names = dict.fromkeys([TEAM, who])
+        if notes := [note for name in names for note in self._notes.get(name, [])]:
             parts.append(
                 "The client added this later. "
                 f"It overrides anything it conflicts with:\n{bullets(notes)}"
@@ -275,6 +295,11 @@ class Run:
         if told:
             self.tell("resumed", who, late=late)
 
+    def pass_on(self, who: str, to: str) -> None:
+        """Gives the client's notes, and the place in the steering file, to someone else."""
+        self._notes[to] = self._notes.pop(who, [])
+        self._read[to] = self._read.get(who, 0)
+
     def _unread(self, who: str, mark: bool = False) -> list[dict]:
         lines = json_lines(self.out / STEERING)
         # What the team was told during research is already part of its findings.
@@ -295,6 +320,59 @@ class Run:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
         return data
+
+
+def intake(run: Run) -> None:
+    """Asks the client what the request leaves open, and waits for the answers."""
+    chosen = [f"Audience: {run.audience or 'not given'}", f"Style: {run.style or 'any'}"]
+    if run.images:
+        chosen.append("The attached images are the client's references.")
+
+    def ask() -> dict:
+        while True:
+            prompt = fill("intake", request=run.wish(HOST), chosen=bullets(chosen))
+            images = tuple(run.images)
+            try:
+                return run.ask(
+                    prompt, llm.SONNET, who=HOST, step="intake", schema=INTAKE, images=images
+                ).data
+            except Steered:
+                continue
+
+    found = run.saved("intake.json", ask)
+    run.quiet(HOST)
+    questions = found["questions"]
+    run.audience = run.audience or found["audience"].strip()
+    if run.audience:
+        questions = [q for q in questions if q["topic"] != "audience"]
+    elif not any(q["topic"] == "audience" for q in questions):
+        questions = [WHO_FOR, *questions]
+    questions = questions[:3]
+    run.tell("asked", HOST, questions=questions, audience=run.audience)
+    if questions:
+        how = wait_for_answers(run, questions)
+        run.tell("answered", HOST, how=how, answers=run.answers)
+    run.pass_on(HOST, TEAM)
+
+
+def wait_for_answers(run: Run, questions: list[dict]) -> str:
+    path, deadline = run.out / ANSWERS, time.monotonic() + ANSWER_LIMIT
+    while not path.exists():
+        if time.monotonic() > deadline:
+            return "late"
+        try:
+            run.heed(HOST)
+        except Steered:
+            return "note"  # the client said something else instead; it is part of the request now
+        time.sleep(0.3)
+    given = json.loads(path.read_text())
+    for number, question in enumerate(questions):
+        if not (answer := given.get(str(number), "")):
+            continue
+        if question["topic"] == "audience":
+            run.audience = answer
+        run.answers.append({"question": question["question"], "answer": answer})
+    return "answered" if run.answers else "skipped"
 
 
 def research(run: Run) -> dict:
@@ -551,6 +629,7 @@ def make(
     images: list[Path] | None = None,
     style: str = "",
     audience: str = "",
+    ask_client: bool = False,
 ) -> list[dict]:
     if style and style not in STYLES:
         raise ValueError(f"Unknown style: {style}")
@@ -560,6 +639,8 @@ def make(
     )
     (out / "request.txt").write_text(run.request + "\n")
     (out / EVENTS).unlink(missing_ok=True)
+    if ask_client:
+        intake(run)
     run.log("researching")
     run.tell("researching")
     findings = run.saved("research.json", lambda: research(run))

@@ -15,6 +15,7 @@
     </div>
     <div id="thread" class="thread" role="log" aria-live="polite"></div>
     <div id="live" class="live"></div>
+    <form id="questions" class="questions" aria-label="Questions from the Host" hidden></form>
     <p id="notice" class="notice" role="alert" hidden></p>
     </div>
     <form id="steer" class="steer bar" hidden>
@@ -41,6 +42,7 @@
 {% for designer in designers %}
 <template data-designer="{{ designer.id }}" data-name="{{ designer.name }}">{{ avatar(designer.id) }}</template>
 {% endfor %}
+<template data-designer="host" data-name="The Host">{{ avatar("host") }}</template>
 <template id="easel">
   <article class="easel">
     <div class="easel-top"><h2></h2></div>

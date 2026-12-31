@@ -5,6 +5,7 @@
 /secret.key
 /sloppypic.db
 /uploads/
+/library/
 
 # Python
 __pycache__/

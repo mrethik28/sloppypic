@@ -10,6 +10,7 @@ dependencies = [
     "jinja2",
     "jsonschema>=4.26.0",
     "numpy",
+    "onnxruntime>=1.20",
     "pillow",
     "playwright",
     "pyjwt[crypto]>=2.15.1",

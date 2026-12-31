@@ -54,7 +54,9 @@ def _image_format(data: bytes) -> str:
         raise HTTPException(415, "Use a PNG, JPEG, or WebP image.")
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.format != expected:
+            # Phones add extra pictures, such as a depth map, to a JPEG. Pillow calls that MPO.
+            found = "JPEG" if image.format == "MPO" else image.format
+            if found != expected:
                 raise HTTPException(415, "The image contents do not match its format.")
             image.verify()
     except HTTPException:

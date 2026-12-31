@@ -50,6 +50,15 @@ def test_upload_accepts_supported_formats(upload_database, image_format):
     assert stored["media_type"] == intake.FORMATS[image_format][0]
 
 
+def test_upload_accepts_phone_photos_with_extra_pictures(upload_database):
+    connection, root = upload_database
+    output = BytesIO()
+    depth = Image.new("RGB", (2, 2), "blue")
+    Image.new("RGB", (2, 2), "red").save(output, "MPO", save_all=True, append_images=[depth])
+    stored = intake._store_upload(output.getvalue(), 7, root, connection)
+    assert stored["media_type"] == "image/jpeg"
+
+
 def test_upload_rejects_invalid_and_oversized_images(upload_database):
     connection, root = upload_database
     with pytest.raises(HTTPException) as invalid:

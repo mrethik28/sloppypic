@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/editor.css">
   <script src="/static/editor.js" defer></script>
 </head>
-<body data-api="{{ api_url }}" data-designer="{{ designer }}">
+<body data-api="{{ api_url }}" data-project="{{ project_api }}" data-designer="{{ designer }}">
   <header>
     <a class="back" href="/projects/{{ project_id }}" aria-label="Back to the posters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></a>
     <h1>{{ title }}</h1>
@@ -17,6 +17,7 @@
       <button id="undo" type="button" title="Undo (⌘Z)" disabled>Undo</button>
       <button id="redo" type="button" title="Redo (⇧⌘Z)" disabled>Redo</button>
     </div>
+    <button id="add" type="button" title="Add a picture. You can also drop or paste one."><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9h.01"/></svg><span>Add picture</span></button>
     <div class="tools zoom" role="group" aria-label="Zoom">
       <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
       <button id="zoom-now" type="button" title="Fit the poster (⌘0)">100%</button>
@@ -36,6 +37,7 @@
   <main id="workspace">
     <div id="stage">
       <iframe id="poster-frame" title="Poster" sandbox="allow-same-origin" referrerpolicy="no-referrer" tabindex="-1"></iframe>
+      <div id="bench" aria-hidden="true"></div>
       <svg id="overlay" viewBox="0 0 1080 1350" aria-hidden="true"></svg>
       <textarea id="typing" wrap="off" aria-label="Poster text" spellcheck="false" autocomplete="off" autocapitalize="off" tabindex="-1"></textarea>
     </div>
@@ -43,7 +45,51 @@
 
   <aside class="side" aria-label="Selected part">
     <div class="panel">
-      <section>
+      <section id="picture" hidden>
+        <h2>Picture</h2>
+        <fieldset>
+          <div class="grid">
+            <button id="crop" type="button" title="Crop (Enter)">Crop</button>
+            <button id="replace" type="button">Replace</button>
+            <button id="cutout" type="button" aria-pressed="false"><span>Remove background</span></button>
+            <button id="paint" type="button">Erase by hand</button>
+          </div>
+          <details name="picture" open>
+            <summary>Effects</summary>
+            <div id="effects" role="group" aria-label="Effects"></div>
+            <div id="effect-options"></div>
+          </details>
+          <details name="picture"><summary>Adjust</summary><div id="adjust"></div></details>
+          <details name="picture">
+            <summary>Turn and opacity</summary>
+            <div class="grid three">
+              <button id="turn" type="button" title="Turn right by 90 degrees">Turn 90°</button>
+              <button id="flip-h" type="button" title="Mirror left and right">Flip ↔</button>
+              <button id="flip-v" type="button" title="Mirror top and bottom">Flip ↕</button>
+            </div>
+            <div id="turning"></div>
+          </details>
+          <details name="picture">
+            <summary>Shape and outline</summary>
+            <div id="shapes" class="choices" role="group" aria-label="Shape"></div>
+            <div id="outline" role="group" aria-label="Outline"><h3>Outline</h3><p id="outline-note" hidden>Choose the plain shape to add an outline.</p></div>
+          </details>
+          <button id="original" class="wide" type="button">Back to the original</button>
+        </fieldset>
+      </section>
+      <section id="cropping" class="mode" hidden>
+        <h2>Crop</h2>
+        <p>Pull the sides, or move the picture.</p>
+        <div id="ratios" class="choices" role="group" aria-label="Proportions"></div>
+        <div class="grid"><button id="crop-cancel" type="button" title="Esc">Cancel</button><button id="crop-done" class="primary" type="button" title="Enter">Done</button></div>
+      </section>
+      <section id="painting" class="mode" hidden>
+        <h2>Erase by hand</h2>
+        <p>Paint over the picture. Undo takes back one stroke.</p>
+        <div id="brush-kinds" class="choices" role="group" aria-label="Brush"><button id="brush-erase" type="button" aria-pressed="true">Erase</button><button id="brush-restore" type="button" aria-pressed="false">Bring back</button></div>
+        <div class="grid"><button id="brush-cancel" type="button" title="Esc">Cancel</button><button id="brush-done" class="primary" type="button" title="Enter">Done</button></div>
+      </section>
+      <section id="arrange">
         <h2>Arrange</h2>
         <div class="grid">
           <button id="forward" type="button" title="Bring forward (])" disabled>Forward</button>
@@ -59,7 +105,7 @@
         <label class="field"><span>Font</span><select id="font"></select></label>
         <label class="field"><span>Size</span><input id="size" type="number" min="8" max="1200" inputmode="numeric"></label>
       </section>
-      <section>
+      <section id="coloring">
         <h2 id="colors-title">Poster colors</h2>
         <div id="colors"></div>
       </section>
@@ -78,6 +124,15 @@
       </form>
     </div>
   </aside>
+  <dialog id="library" aria-labelledby="library-title">
+    <h2 id="library-title">Add a picture</h2>
+    <button id="library-close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <p id="library-empty">You have no pictures in this project yet.</p>
+    <div id="library-list"></div>
+    <input id="library-file" type="file" accept="image/*" hidden>
+    <button id="library-upload" class="primary" type="button">Upload a picture</button>
+  </dialog>
+  <p id="busy" role="status" hidden></p>
   <p id="error" role="alert" hidden></p>
 </body>
 </html>

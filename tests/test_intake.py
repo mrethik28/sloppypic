@@ -133,7 +133,9 @@ def test_consume_stores_assets_in_order_and_cleans_up(upload_database, tmp_path)
         ("Aunt May.jpg", "auto"),
         ("Logo.png", "use"),
     ]
-    assert {path.name for path in (tmp_path / "library/7").iterdir()} == {c["id"] for c in cards}
+    assert {path.name for path in (tmp_path / "library/7").iterdir() if path.is_dir()} == {
+        c["id"] for c in cards
+    }
     assert all(not path.exists() for path in sources)
     assert connection.execute("SELECT COUNT(*) FROM uploads").fetchone()[0] == 0
 

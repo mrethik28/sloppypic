@@ -2,7 +2,6 @@
 
 import base64
 import io
-import json
 import re
 import threading
 import time
@@ -14,11 +13,11 @@ import uvicorn
 from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 from playwright.sync_api import Error, expect, sync_playwright
 from test_editor import project  # noqa: F401 - the fixture is used by name
 
-from sloppypic import assets, editor, touchup
+from sloppypic import assets, editor, imaging, touchup
 
 HEAD = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Fair</title><style>
@@ -53,39 +52,14 @@ def picture(size=(400, 300), left="#cc0000", right="#0000cc") -> bytes:
     return buffer.getvalue()
 
 
-def small_engine(monkeypatch):
-    """The parts of the image engine these tests need, without its effects and its model."""
+def upload(run_dir, data, name, role):
+    source = run_dir / name
+    source.write_bytes(data)
+    return assets.add(run_dir, source, name, role)
 
-    def clean(edit):
-        if not isinstance(edit, dict):
-            raise ValueError("An edit must be an object")  # noqa: TRY004
-        if edit.get("cutout"):
-            raise ValueError("The background can't be removed from this picture")
-        return {key: value for key, value in edit.items() if value}
 
-    def apply(folder, edit):
-        image = assets._open(folder / json.loads((folder / "card.json").read_text())["file"])
-        x, y, w, h = edit.get("crop", (0, 0, 1, 1))
-        image = image.crop(
-            (
-                round(x * image.width),
-                round(y * image.height),
-                round((x + w) * image.width),
-                round((y + h) * image.height),
-            )
-        )
-        image = image.rotate(-edit.get("turn", 0), expand=True)
-        if "h" in edit.get("flip", ""):
-            image = ImageOps.mirror(image)
-        if edit.get("effect") == "gray":
-            image = image.convert("L").convert("RGB")
-        if outline := edit.get("outline"):
-            margin = max(1, round(outline["width"] * max(image.size) / 1000))
-            image = ImageOps.expand(image, margin, outline["color"])
-        return image
-
-    monkeypatch.setattr(assets, "clean_edit", clean)
-    monkeypatch.setattr(assets, "_apply", apply)
+def refuse(image):
+    raise ValueError("The background can't be removed from this picture")
 
 
 def asset_routes(app, run_dir: Path, masks: dict) -> None:
@@ -111,7 +85,7 @@ def asset_routes(app, run_dir: Path, masks: dict) -> None:
     @app.post(base + "/assets", status_code=201)
     def add(file: UploadFile = File(), role: str = Form("use")):  # noqa: B008
         try:
-            return shown(assets.add(run_dir, file.file, file.filename, role))
+            return shown(upload(run_dir, file.file.read(), file.filename, role))
         except OSError:
             raise HTTPException(422, "This file is not a picture.") from None
 
@@ -127,16 +101,17 @@ def asset_routes(app, run_dir: Path, masks: dict) -> None:
     @app.post(base + "/assets/{asset_id}/mask")
     async def mask(asset_id: str, request: Request):
         masks[asset_id] = await request.body()
-        return {"mask": "abcdefabcdef"}
+        return {"mask": assets.save_mask(run_dir, asset_id, masks[asset_id])}
 
 
 @pytest.fixture
 def studio(project, monkeypatch):  # noqa: F811
     """A project with a photo of 400 x 300 px: red on the left, blue on the right."""
-    small_engine(monkeypatch)
+    # The real engine, but without the model that finds the subject of a picture.
+    monkeypatch.setattr(imaging, "find_subject", refuse)
     run_dir = project.folder.parent
     project.run_dir = run_dir
-    project.asset = assets.add(run_dir, io.BytesIO(picture()), "halves.png", "use")["id"]
+    project.asset = upload(run_dir, picture(), "halves.png", "use")["id"]
     project.masks = {}
     asset_routes(project.client.app, run_dir, project.masks)
 
@@ -212,7 +187,7 @@ def test_pictures_are_checked_without_a_project():
 
 
 def test_the_designer_sees_the_cards_and_may_not_invent_pictures(studio, monkeypatch):
-    other = assets.add(studio.run_dir, io.BytesIO(picture((50, 50))), "secret.png", "inspire")
+    other = upload(studio.run_dir, picture((50, 50)), "secret.png", "inspire")
     html = studio.poster(SVG)
     asked = []
     answers = [
@@ -466,7 +441,7 @@ def test_an_edit_the_server_refuses_leaves_the_picture(visit):
 
 
 def test_replace_keeps_place_and_size(visit, studio):
-    tall = assets.add(studio.run_dir, io.BytesIO(picture((200, 500))), "tall.png", "use")
+    tall = upload(studio.run_dir, picture((200, 500)), "tall.png", "use")
     page = visit(SVG)
     before = state(page)
     page.locator("#replace").click()
@@ -541,7 +516,8 @@ def test_the_brush_sends_a_mask(visit, studio):
     page.locator("#undo").click()  # takes back the second stroke only
     page.locator("#brush-done").click()
     now = until(page, lambda s: s["edit"])
-    assert now["edit"] == {"mask": "abcdefabcdef"}
+    assert set(now["edit"]) == {"mask"}
+    assert (studio.run_dir / f"assets/{studio.asset}/mask-{now['edit']['mask']}.png").exists()
     assert now["box"] == pytest.approx(BOX, abs=0.5)
     mask = Image.open(io.BytesIO(studio.masks[studio.asset])).convert("RGBA")
     assert mask.size == (400, 300)

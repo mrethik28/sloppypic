@@ -136,10 +136,12 @@ def add_asset(
 
 
 @router.post("/assets/{asset_id}/render")
-def render_asset(row: OwnToChange, asset_id: str, data: Edit) -> dict[str, Any]:
+def render_asset(request: Request, row: OwnToChange, asset_id: str, data: Edit) -> dict[str, Any]:
     run_dir = _run_with(row, asset_id)
     try:
         edit = assets.clean_edit(data.edit)
+        if edit.get("cutout"):  # kept in the library, so other projects don't compute it again
+            assets.cutout(run_dir, asset_id, request.app.state.library / str(row["user_id"]))
         picture = assets.render(run_dir, asset_id, edit)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error

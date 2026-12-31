@@ -8,6 +8,7 @@ dependencies = [
     "httpx>=0.29.0",
     "itsdangerous",
     "jinja2",
+    "jsonschema>=4.26.0",
     "numpy",
     "pillow",
     "playwright",

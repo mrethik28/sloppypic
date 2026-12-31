@@ -178,12 +178,30 @@ function letterBox(text: SVGTextElement): Box | null {
   return union([{ left: a.x, top: a.y, right: b.x, bottom: b.y }, { left: b.x, top: b.y, right: a.x, bottom: a.y }]);
 }
 
+/** The browser boxes the box of a turned shape, which is far too big. Follow its outline instead. */
+function turnedBox(shape: SVGGeometryElement): Box | null {
+  const matrix = matrixOf(shape);
+  if (Math.abs(matrix.b * matrix.a) < 1e-6 && Math.abs(matrix.c * matrix.d) < 1e-6) return null;
+  const length = shape.getTotalLength();
+  if (!length) return null;
+  const style = shape.ownerDocument.defaultView!.getComputedStyle(shape);
+  const line = style.stroke === "none" ? 0 : (parseFloat(style.strokeWidth) / 2) * Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c));
+  const points = Array.from({ length: 65 }, (_, i) => {
+    const p = shape.getPointAtLength((length * i) / 64);
+    return toCanvas(matrix, p.x, p.y);
+  });
+  return union(points.map((p) => ({ left: p.x - line, top: p.y - line, right: p.x + line, bottom: p.y + line })));
+}
+
 export function boxOf(element: Element): Box | null {
   if (isSvgText(element)) {
     const letters = letterBox(element);
     if (letters) return letters;
-  } else if (isSvg(element) && element.localName === "g" && element.querySelector("text")) {
+  } else if (isSvg(element) && element.localName === "g") {
     return union([...element.children].map(boxOf).filter((b) => b !== null));
+  } else if ("getTotalLength" in element) {
+    const turned = turnedBox(element as SVGGeometryElement);
+    if (turned) return turned;
   }
   const r = element.getBoundingClientRect();
   if (!r.width && !r.height) return null;

@@ -167,6 +167,15 @@ def test_typing_keeps_the_style_of_each_word(page):
     assert "January" in markup(page)
 
 
+def test_opening_a_text_is_not_an_edit(page):
+    before = markup(page)
+    page.mouse.dblclick(*at(page, 330, 175))
+    page.keyboard.press("Escape")
+    assert markup(page) == before
+    expect(page.locator("#save-status")).to_have_text("Saved")
+    expect(page.locator("#undo")).to_be_disabled()
+
+
 def test_one_word_can_change_color_and_size(page):
     page.mouse.dblclick(*at(page, 130, 175))
     page.locator("#size").fill("120")

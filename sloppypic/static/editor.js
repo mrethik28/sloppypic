@@ -129,12 +129,29 @@
     let box = text.getBBox(), a = toCanvas(matrix, box.x, baseline - up), b = toCanvas(matrix, box.x + box.width, baseline + down);
     return union([{ left: a.x, top: a.y, right: b.x, bottom: b.y }, { left: b.x, top: b.y, right: a.x, bottom: a.y }]);
   }
+  function turnedBox(shape2) {
+    let matrix = matrixOf(shape2);
+    if (Math.abs(matrix.b * matrix.a) < 1e-6 && Math.abs(matrix.c * matrix.d) < 1e-6) return null;
+    let length = shape2.getTotalLength();
+    if (!length) return null;
+    let style = shape2.ownerDocument.defaultView.getComputedStyle(shape2), line = style.stroke === "none" ? 0 : parseFloat(style.strokeWidth) / 2 * Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c)), points = Array.from({ length: 65 }, (_, i) => {
+      let p = shape2.getPointAtLength(length * i / 64);
+      return toCanvas(matrix, p.x, p.y);
+    });
+    return union(points.map((p) => ({ left: p.x - line, top: p.y - line, right: p.x + line, bottom: p.y + line })));
+  }
   function boxOf(element) {
     if (isSvgText(element)) {
       let letters = letterBox(element);
       if (letters) return letters;
-    } else if (isSvg(element) && element.localName === "g" && element.querySelector("text"))
-      return union([...element.children].map(boxOf).filter((b) => b !== null));
+    } else {
+      if (isSvg(element) && element.localName === "g")
+        return union([...element.children].map(boxOf).filter((b) => b !== null));
+      if ("getTotalLength" in element) {
+        let turned = turnedBox(element);
+        if (turned) return turned;
+      }
+    }
     let r = element.getBoundingClientRect();
     return !r.width && !r.height ? null : { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
   }
@@ -433,6 +450,8 @@
     element;
     input;
     changed;
+    /** Whether the person changed anything. Opening a text must leave the file alone. */
+    touched = !1;
     value;
     stretched = [];
     keptSpaces;
@@ -470,7 +489,7 @@
       for (; tail < limit && old[old.length - 1 - tail] === next[next.length - 1 - tail]; ) tail += 1;
       let head = 0;
       for (; head < Math.min(old.length, next.length) - tail && old[head] === next[head]; ) head += 1;
-      this.replace(head, old.length - tail, next.slice(head, next.length - tail)), this.value = next, this.changed();
+      this.replace(head, old.length - tail, next.slice(head, next.length - tail)), this.value = next, this.touched = !0, this.changed();
     };
     replace(from, to, text) {
       let offset = 0, placed = !1;
@@ -503,7 +522,7 @@
           for (let [name, value] of Object.entries(styles)) span.style.setProperty(name, value);
         }
       }
-      this.replace(0, 0, ""), this.changed();
+      this.replace(0, 0, ""), this.touched = !0, this.changed();
     }
     /** The element whose style applies at the caret. */
     styledElement() {
@@ -728,8 +747,8 @@
   }
   function endText() {
     if (!session) return;
-    let { element } = session;
-    session.end(), session = null, typing.value = "", typing.blur();
+    let { element, touched } = session;
+    session.end(), touched || history.revert(), session = null, typing.value = "", typing.blur();
     let before = selected;
     element.isConnected || (selected = []), history.commit("Edit text", before, selected), refresh();
   }

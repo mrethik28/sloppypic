@@ -35,7 +35,7 @@ def persona_of(poster: str) -> str:
 
 def designer_name(poster: str) -> str:
     persona = persona_of(poster)
-    return card("personas", persona)[0]["name"] if persona else "the designer"
+    return card("personas", persona)[0]["called"] if persona else "the designer"
 
 
 def problem_with(answer: dict, count: int) -> str:
@@ -53,12 +53,14 @@ def problem_with(answer: dict, count: int) -> str:
 
 def touch_up(poster: str, html: str, note: str, count: int, idea: str, picture: Path) -> dict:
     persona = persona_of(poster)
+    about, character = card("personas", persona) if persona else ({}, "")
     problem = ""
     for _ in range(2):
         prompt = fill(
             "touchup",
             designer=designer_name(poster),
-            persona=card("personas", persona)[1] if persona else "",
+            persona=character,
+            voice=about.get("voice", "plain and friendly"),
             idea=idea or "Not written down. Judge it from the picture.",
             note=note,
             html=html,

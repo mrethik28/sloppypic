@@ -274,8 +274,9 @@ function selectLetters(event: PointerEvent, point: Point): void {
 
 function endText(): void {
   if (!session) return;
-  const { element } = session;
+  const { element, touched } = session;
   session.end();
+  if (!touched) history.revert();
   session = null;
   typing.value = "";
   typing.blur();

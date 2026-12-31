@@ -9,6 +9,8 @@ const XML = "http://www.w3.org/XML/1998/namespace";
 const SVG = "http://www.w3.org/2000/svg";
 
 export class TextSession {
+  /** Whether the person changed anything. Opening a text must leave the file alone. */
+  touched = false;
   private value: string;
   private readonly stretched: { element: SVGTextContentElement; ratio: number }[] = [];
   private readonly keptSpaces: boolean;
@@ -84,6 +86,7 @@ export class TextSession {
     while (head < Math.min(old.length, next.length) - tail && old[head] === next[head]) head += 1;
     this.replace(head, old.length - tail, next.slice(head, next.length - tail));
     this.value = next;
+    this.touched = true;
     this.changed();
   };
 
@@ -135,6 +138,7 @@ export class TextSession {
       }
     }
     this.replace(0, 0, "");
+    this.touched = true;
     this.changed();
   }
 

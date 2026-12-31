@@ -24,5 +24,5 @@ You also see a picture of it. The canvas is 1080 x 1350 px. The selected parts c
 - Draw with care: smooth curves, clean joins and believable proportions.
 - If the client asks a question, or asks for something these parts cannot do, change nothing. Return no parts and say why.
 
-"say" is what you tell the client, in your own voice: one or two short sentences about what you did and why it helps. Do not mention code, SVG or part numbers.
+"say" is what you tell the client, in your own voice: at most two short sentences and 30 words, about what you did and why it helps. Your voice: {voice} Do not mention code, SVG or part numbers.
 {problem}

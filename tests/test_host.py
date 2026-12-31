@@ -37,34 +37,32 @@ def host(monkeypatch, tmp_path):
         report = studio.report(tmp_path)
         assert report["questions"] == []
         assert {member["stage"] for member in report["team"]} == {"done"}
-        texts = [line["text"] for line in report["messages"]]
-        return prompts[1:], texts, open_questions
+        return prompts[1:], report["details"], open_questions
 
     return run
 
 
 def test_answers_reach_every_step_and_set_the_audience(host):
     reply = (pipeline.ANSWERS, {"0": "Families", "1": "8 pm"})
-    prompts, texts, open_questions = host([FOR, WHEN], reply=reply)
+    prompts, details, open_questions = host([FOR, WHEN], reply=reply)
     assert open_questions == [[FOR, WHEN]]
     told = [prompt for prompt in prompts if "What time does it start? 8 pm" in prompt]
     assert len(told) == 1 + 3 * 3
     assert all("Target audience: Families" in prompt for prompt in told)
-    assert "Thank you. The designers start now." in texts
+    assert details == "Families, 8 pm"
 
 
 def test_skipping_starts_without_answers(host):
-    prompts, texts, _ = host([FOR, WHEN], reply=(pipeline.ANSWERS, {}))
+    prompts, details, _ = host([FOR, WHEN], reply=(pipeline.ANSWERS, {}))
     assert not any("The client answered" in prompt for prompt in prompts)
-    assert any(text.startswith("No problem.") for text in texts)
+    assert details == ""
 
 
 def test_a_complete_request_is_not_questioned(host):
-    prompts, texts, open_questions = host([], audience="People in the building")
+    prompts, details, open_questions = host([], audience="People in the building")
     assert not open_questions
     assert "Target audience: People in the building" in prompts[0]
-    expected = "I understand this is for: People in the building. I have what I need"
-    assert any(text.startswith(expected) for text in texts)
+    assert details == "People in the building"
 
 
 def test_the_audience_is_always_asked_when_unknown(host):
@@ -82,13 +80,11 @@ def test_an_audience_clear_from_the_request_is_not_asked(host):
 
 def test_no_answer_does_not_block_the_job(host, monkeypatch):
     monkeypatch.setattr(pipeline, "ANSWER_LIMIT", -1)
-    _, texts, _ = host([FOR])
-    assert any(text.startswith("I did not hear from you, so the designers") for text in texts)
+    host([FOR])
 
 
 def test_a_note_to_everyone_counts_as_an_answer_once(host):
     note = {"id": "1", "personas": ["team"], "action": "say", "text": "It is for students"}
-    prompts, texts, _ = host([FOR], reply=(pipeline.STEERING, note))
+    prompts, _, _ = host([FOR], reply=(pipeline.STEERING, note))
     assert all(prompt.count("It is for students") <= 1 for prompt in prompts)
     assert "It is for students" in prompts[0]
-    assert texts.count("It is for students") == 1

@@ -308,8 +308,10 @@ def test_drafts_and_finished_posters_show_while_the_job_runs(client_factory):
     draft = f"/api/projects/{project_id}/files/reducer/v1.png"
     assert client.get(draft, headers={"X-User-Id": "1"}).content == b"draft"
     assert client.get(draft, headers={"X-User-Id": "2"}).status_code == 404
-    source = draft.replace(".png", ".html")
-    assert client.get(source, headers={"X-User-Id": "1"}).status_code == 404
+    source = client.get(draft.replace(".png", ".html"), headers={"X-User-Id": "1"})
+    assert source.headers["content-security-policy"] == "sandbox"  # model output runs no scripts
+    brief = draft.replace("v1.png", "result.json")
+    assert client.get(brief, headers={"X-User-Id": "1"}).status_code == 404
     finish.set()
     wait_for(client, project_id, "complete")
 
@@ -343,15 +345,14 @@ def test_steering_reaches_the_run_folder_and_is_validated(client_factory):
     def steer(user_id=1, csrf="test-token", **body):
         return client.post(
             f"/api/projects/{project_id}/steer",
-            json={"personas": ["reducer"], "action": "say", "text": "Add a cat", **body},
+            json={"personas": ["reducer"], "action": "pause", **body},
             headers={"X-User-Id": str(user_id), "X-CSRF-Token": csrf},
         ).status_code
 
-    assert steer(action="pause", text="") == 202
-    assert steer(text="Add a cat\nand a dog") == 202
+    assert steer() == 202
+    assert steer(action="resume") == 202
     assert steer(personas=["team"]) == 202
-    assert steer(text="  ") == 400
-    assert steer(text="x" * 2001) == 422
+    assert steer(action="say") == 422  # a wish goes through the chat
     assert steer(action="delete") == 422
     assert steer(personas=["storyteller"]) == 409
     assert steer(personas=["reducer", "storyteller"]) == 409
@@ -362,10 +363,9 @@ def test_steering_reaches_the_run_folder_and_is_validated(client_factory):
     lines = [json.loads(x) for x in (folders[0] / "steering.jsonl").read_text().splitlines()]
     assert [(*x["personas"], x["action"]) for x in lines] == [
         ("reducer", "pause"),
-        ("reducer", "say"),
-        ("team", "say"),
+        ("reducer", "resume"),
+        ("team", "pause"),
     ]
-    assert lines[1]["text"] == "Add a cat\nand a dog"
     finish.set()
     wait_for(client, project_id, "complete")
     assert steer() == 409
@@ -431,10 +431,10 @@ def test_stream_follows_the_job_to_its_end(client_factory):
         live = Path(command[command.index("--out") + 1]) / "live"
         live.mkdir()
         state = {
-            "step": "stranger",
+            "step": "review",
             "size": 0,
             "since": 1.0,
-            "text": "I see a horn",
+            "text": '{"page": {"heading": "I see a horn',
             "searches": [],
         }
         (live / "reducer.json").write_text(json.dumps(state))
@@ -452,7 +452,7 @@ def test_stream_follows_the_job_to_its_end(client_factory):
     states = [json.loads(e[1][6:])["status"] for e in events if e[0] == "event: project"]
     assert states[-1] == "complete"
     lives = [json.loads(e[1][6:]) for e in events if e[0] == "event: live"]
-    assert lives[0]["reducer"]["text"] == "I see a horn"
+    assert lives[0]["reducer"]["pages"] == [{"heading": "I see a horn", "text": ""}]
 
 
 def test_answers_are_taken_once_while_questions_are_open(client_factory):
@@ -494,3 +494,140 @@ def test_answers_are_taken_once_while_questions_are_open(client_factory):
     assert json.loads((folders[0] / "answers.json").read_text()) == {"0": "8 pm"}
     finish.set()
     wait_for(client, project_id, "complete")
+
+
+@pytest.fixture
+def studio_chat(client_factory):
+    """A project whose storyteller is done. The fake CLI answers messages and records changes."""
+    from sloppypic import pipeline
+
+    hold, calls = threading.Event(), []
+
+    def runner(command, **kwargs):
+        verb = command[3]
+        calls.append((verb, kwargs["env"]["SLOPPYPIC_API_KEY"]))
+        if verb == "make":
+            run_dir = Path(command[command.index("--out") + 1])
+            pipeline.record(run_dir, "researching")
+            pipeline.record(run_dir, "researched", personas=["reducer", "storyteller"])
+            pipeline.record(run_dir, "thinking", "reducer")
+            pipeline.record(run_dir, "drafted", "storyteller", version=1)
+            pipeline.record(run_dir, "finished", "storyteller", version=1)
+            folder = run_dir / "storyteller"
+            folder.mkdir()
+            (folder / "result.json").write_text('{"title": "Bell", "final": "v1"}')
+            (folder / "poster.png").write_bytes(b"x")
+            assert hold.wait(3)
+        elif verb == "reply":
+            run_dir, message = Path(command[4]), command[5]
+            asked = pipeline.json_lines(run_dir / pipeline.CHAT)[-1]
+            if "crash" in asked["text"]:
+                return SimpleNamespace(returncode=1)
+            change = "blue" in asked["text"]
+            who = asked["to"] or pipeline.STUDIO
+            data = {"re": message, "change": change, "note": "Make it blue" if change else ""}
+            pipeline.chat(run_dir, who, "All right.", to=asked["to"], **data)
+        return SimpleNamespace(returncode=0)
+
+    client = client_factory(runner)
+    project_id = post(client).json()["id"]
+    headers = {"X-User-Id": "1", "X-CSRF-Token": "test-token"}
+
+    def state():
+        return client.get(f"/api/projects/{project_id}", headers=headers).json()
+
+    def until(test):
+        deadline = time.monotonic() + 3
+        while not test(now := state()):
+            assert time.monotonic() < deadline, now
+            time.sleep(0.01)
+        return now
+
+    def send(path="/chat", **body):
+        code = client.post(f"/api/projects/{project_id}{path}", json=body, headers=headers)
+        if code.status_code == 202:
+            until(lambda now: not now["answering"])
+        return code.status_code
+
+    until(lambda now: now["posters"])
+    run_dir = client.app.state.runs_dir / project_id
+    yield SimpleNamespace(
+        send=send,
+        state=state,
+        until=until,
+        calls=calls,
+        finish=hold.set,
+        steering=lambda: pipeline.json_lines(run_dir / pipeline.STEERING),
+        client=client,
+        url=f"/api/projects/{project_id}",
+    )
+    hold.set()
+
+
+def test_talk_changes_nothing(studio_chat):
+    assert studio_chat.send(text="Why a bell?", to="storyteller", about=1) == 202
+    lines = studio_chat.state()["chat"]
+    assert [(line["who"], line["to"]) for line in lines] == [
+        ("you", "storyteller"),
+        ("storyteller", "storyteller"),
+    ]
+    assert not studio_chat.steering()
+
+
+def test_a_wish_reaches_only_the_designer_in_the_tag(studio_chat):
+    studio_chat.send(text="Make it blue", to="reducer")
+    (line,) = studio_chat.steering()  # still working, so it takes the wish along
+    assert (line["action"], line["personas"], line["text"]) == ("say", ["reducer"], "Make it blue")
+    studio_chat.send(text="Make it blue", to="storyteller", about=1)
+    studio_chat.until(lambda now: ("change", "secret-1") in studio_chat.calls)
+    line = studio_chat.steering()[-1]  # finished, so it starts again from the draft in view
+    assert (line["action"], line["personas"]) == ("change", ["storyteller"])
+    assert (line["version"], line["final"]) == (1, 1)
+
+
+def test_general_chat_asks_before_anyone_redraws(studio_chat):
+    studio_chat.send(text="Make it blue")
+    line = studio_chat.state()["chat"][-1]
+    assert line["offer"]
+    assert not studio_chat.steering()
+    assert studio_chat.send(f"/chat/{line['id']}", personas=["typographer"]) == 400
+    assert studio_chat.send(f"/chat/{line['id']}", personas=["reducer"]) == 202
+    assert [x["personas"] for x in studio_chat.steering()] == [["reducer"]]
+    assert studio_chat.send(f"/chat/{line['id']}", personas=["storyteller"]) == 409
+    assert not any(line["offer"] for line in studio_chat.state()["chat"])
+
+
+def test_nobody_is_a_valid_choice(studio_chat):
+    studio_chat.send(text="Make it blue")
+    offer = studio_chat.state()["chat"][-1]["id"]
+    assert studio_chat.send(f"/chat/{offer}", personas=[]) == 202
+    assert not studio_chat.steering()
+
+
+def test_a_failed_answer_is_explained(studio_chat):
+    studio_chat.send(text="crash", to="reducer")
+    line = studio_chat.state()["chat"][-1]
+    assert (line["who"], line["to"], line["offer"]) == ("studio", "reducer", False)
+
+
+def test_messages_are_validated_and_private(studio_chat):
+    send = studio_chat.send
+    assert send(text="  ") == 400
+    assert send(text="x" * 2001) == 422
+    assert send(text="Hi", to="typographer") == 404
+    assert send(text="Hi", to="storyteller", about=7) == 404
+    for method, path, body in [
+        ("POST", "/chat", {"text": "Hi"}),
+        ("POST", "/chat/x", {"personas": []}),
+        ("PUT", "/details", {"text": "Hi"}),
+        ("POST", "/posters/storyteller/final", {"version": 1}),
+    ]:
+        for headers, code in [
+            ({"X-User-Id": "2", "X-CSRF-Token": "test-token"}, 404),
+            ({"X-User-Id": "1", "X-CSRF-Token": "wrong"}, 403),
+        ]:
+            response = studio_chat.client.request(
+                method, studio_chat.url + path, json=body, headers=headers
+            )
+            assert response.status_code == code, path
+    assert not studio_chat.state()["chat"]

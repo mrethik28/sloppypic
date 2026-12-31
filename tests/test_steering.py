@@ -69,7 +69,7 @@ def revisions(prompts):
 
 
 def test_note_during_research_reaches_everyone_once(studio_run):
-    prompts, report, _ = studio_run(
+    prompts, _report, _ = studio_run(
         lambda prompt, options: options.get("schema") is pipeline.RESEARCH, say("team")
     )
     research = [prompt for prompt in prompts if "maximalist: suits" in prompt]
@@ -78,7 +78,6 @@ def test_note_during_research_reaches_everyone_once(studio_run):
     assert len(briefs) == 3
     assert all(NOTE in prompt for prompt in briefs)
     assert not revisions(prompts)
-    assert [line["text"] for line in report["messages"] if line["who"] == "you"] == [NOTE]
 
 
 def test_note_while_thinking_changes_only_that_designer(studio_run):
@@ -103,8 +102,9 @@ def test_note_while_drawing_revises_the_brief_and_adapts_the_draft(studio_run):
     titles = {name: json.loads((out / name / "brief.json").read_text())["title"] for name in TEAM}
     assert titles == {"reducer": "Cat", "storyteller": "The Bell", "typographer": "The Bell"}
     assert json.loads((out / "reducer" / "result.json").read_text())["title"] == "Cat"
-    changed = next(x for x in report["messages"] if x["text"] == "What I changed for you:")
-    assert changed["items"] == ["Cat added"]
+    reducer = next(member for member in report["team"] if member["id"] == "reducer")
+    assert "You asked" in [page["heading"] for page in reducer["pages"]]
+    assert [draft["from"] for draft in reducer["drafts"]] == [0, 1]  # the old draft stays
 
 
 def test_a_new_idea_is_drawn_from_nothing(studio_run):
@@ -115,13 +115,12 @@ def test_a_new_idea_is_drawn_from_nothing(studio_run):
 
 
 def test_note_to_everyone_while_drawing(studio_run):
-    prompts, report, _ = studio_run(is_polish_of_reducer, say("team"))
+    prompts, _report, _ = studio_run(is_polish_of_reducer, say("team"))
     # Anyone still thinking takes it into the brief. Anyone drawing revises.
     reached = [
         name for name in TEAM if any(NOTE in p and p.startswith(character(name)) for p in prompts)
     ]
     assert reached == TEAM
-    assert len([line for line in report["messages"] if line["who"] == "you"]) == 1
 
 
 def test_note_sent_during_the_last_review_is_not_lost(studio_run):
@@ -141,17 +140,145 @@ def test_carrying_on_repeats_the_step_without_changes(studio_run):
 
 def test_a_forgotten_pause_ends_by_itself(studio_run, monkeypatch):
     monkeypatch.setattr(pipeline, "PAUSE_LIMIT", 0.5)
-    prompts, report, _ = studio_run(is_polish_of_reducer, do("reducer", "pause"))
+    prompts, _report, _ = studio_run(is_polish_of_reducer, do("reducer", "pause"))
     assert not revisions(prompts)
-    said = [line["text"] for line in report["messages"] if line["who"] == "reducer"]
-    stopped = said.index("I stopped. What should I do differently?")
-    assert "I did not hear from you, so I carried on." in said[stopped:]
 
 
 def test_note_to_two_designers_leaves_the_third_alone(studio_run):
     line = {**say("reducer"), "personas": ["reducer", "storyteller"]}
-    prompts, report, _ = studio_run(is_polish_of_reducer, line)
+    prompts, _report, _ = studio_run(is_polish_of_reducer, line)
     reached = [n for n in TEAM if any(NOTE in p and p.startswith(character(n)) for p in prompts)]
     assert reached == ["reducer", "storyteller"]
-    (note,) = [line for line in report["messages"] if line["who"] == "you"]
-    assert note["to"] == ["reducer", "storyteller"]
+
+
+def test_a_note_starts_from_the_draft_the_client_looked_at(studio_run):
+    _, _report, out = studio_run(is_polish_of_reducer, {**say("reducer"), "version": 1})
+    events = pipeline.json_lines(out / pipeline.EVENTS)
+    assert [event["base"] for event in events if "base" in event] == [1]
+
+
+# After the posters are finished
+
+
+@pytest.fixture
+def finished(monkeypatch, tmp_path):
+    fake_studio(monkeypatch)
+    answer, prompts = llm.ask, []
+
+    def ask(prompt, model, **options):
+        prompts.append(prompt)
+        reply = answer(prompt, model, **options)
+        if not options.get("schema"):  # tell the drafts apart
+            reply.text = f"<!doctype html><html>{len(prompts)}</html>"
+        return reply
+
+    monkeypatch.setattr(llm, "ask", ask)
+    pipeline.make("Jazz", tmp_path, audience="Neighbours")
+    prompts.clear()
+    return prompts, tmp_path
+
+
+def wish(out, *personas, text=NOTE, **data):
+    line = {"id": text, "personas": list(personas), "action": "change", "text": text, **data}
+    with (out / pipeline.STEERING).open("a") as file:
+        file.write(json.dumps(line) + "\n")
+    return pipeline.change(out, text)
+
+
+def state(out, name="reducer"):
+    return next(member for member in studio.report(out)["team"] if member["id"] == name)
+
+
+def result_of(out, name="reducer"):
+    return json.loads((out / name / "result.json").read_text())
+
+
+def test_a_change_makes_a_new_draft_from_the_one_in_view(finished):
+    prompts, out = finished
+    first = state(out)["drafts"][0]["version"]
+    others = (out / "storyteller" / "result.json").read_bytes()
+    assert wish(out, "reducer")
+    assert wish(out, "reducer", text="Now a dog", version=first, final=result_of(out)["versions"])
+    drafts = state(out)["drafts"]
+    assert [draft["from"] for draft in drafts] == [0, 1, 1]
+    assert state(out)["final"] == 2
+    final = (out / "reducer" / f"v{drafts[-1]['version']}.html").read_text()
+    assert (out / "reducer" / "poster.html").read_text() == final
+    assert (out / "storyteller" / "result.json").read_bytes() == others
+    # Earlier wishes and the audience still count.
+    review = [prompt for prompt in prompts if "Judge" in prompt][-1]
+    assert NOTE in review and "Now a dog" in review and "Neighbours" in review
+
+
+def test_changing_several_posters_leaves_the_rest_alone(finished):
+    _, out = finished
+    assert wish(out, "reducer", "typographer")
+    assert [len(state(out, name)["drafts"]) for name in TEAM] == [2, 1, 2]
+
+
+def test_edits_by_hand_become_a_draft_and_the_base_of_a_change(finished):
+    prompts, out = finished
+    (out / "reducer" / "poster.html").write_text("<html>edited by hand</html>")
+    assert wish(out, "reducer")
+    fix = next(prompt for prompt in prompts if "The art director wants changes" in prompt)
+    assert "edited by hand" in fix
+    assert [draft["from"] for draft in state(out)["drafts"]] == [0, 0, 2]
+
+
+def test_choosing_an_older_draft_keeps_edits(finished):
+    _, out = finished
+    folder = out / "reducer"
+    first = state(out)["drafts"][0]["version"]
+    original = (folder / f"v{first}.html").read_text()
+    (folder / "poster.html").write_text("<html>edited by hand</html>")
+    pipeline.choose(folder, first)
+    member = state(out)
+    assert (member["final"], member["chosen"]) == (0, True)
+    assert (folder / "poster.html").read_text() == original
+    kept = member["drafts"][1]["version"]
+    assert (folder / f"v{kept}.html").read_text() == "<html>edited by hand</html>"
+
+
+def test_a_failed_change_leaves_the_poster_as_it_was(finished, monkeypatch):
+    _, out = finished
+    folder = out / "reducer"
+    before = {name: (folder / name).read_bytes() for name in ("poster.html", "brief.json")}
+
+    def broken(*args, **options):
+        raise llm.ModelError("secret provider detail")
+
+    monkeypatch.setattr(llm, "ask", broken)
+    assert not wish(out, "reducer")
+    assert before == {name: (folder / name).read_bytes() for name in before}
+    member = state(out)
+    assert (member["stage"], member["final"]) == ("done", 0)
+    (line,) = studio.report(out)["chat"]
+    assert line["to"] == "reducer"
+    assert "secret" not in str(line)
+
+
+def test_a_reply_knows_the_poster_and_the_conversation(finished):
+    prompts, out = finished
+    pipeline.chat(out, "you", "Hello Bo", to="reducer")
+    pipeline.chat(out, "you", "Not for Bo", to="storyteller")
+    asked = pipeline.chat(out, "you", "Why a bell?", to="reducer")
+    pipeline.converse(out, asked)
+    (prompt,) = prompts
+    assert "A bell calls the street." in prompt
+    assert "Client: Hello Bo" in prompt
+    assert "Not for Bo" not in prompt
+    line = pipeline.json_lines(out / pipeline.CHAT)[-1]
+    assert (line["who"], line["to"], line["re"], line["change"]) == (
+        "reducer",
+        "reducer",
+        asked,
+        False,
+    )
+
+
+def test_corrected_details_reach_the_next_step(finished):
+    prompts, out = finished
+    (out / pipeline.DETAILS).write_text("Students, 9 pm\n")
+    assert studio.report(out)["details"] == "Students, 9 pm"
+    wish(out, "reducer")
+    assert "Students, 9 pm" in prompts[0]

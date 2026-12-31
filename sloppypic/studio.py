@@ -1,4 +1,4 @@
-"""What the designers say while they work. Every line comes from the pipeline's own output."""
+"""What the page shows of a run. Every word comes from the pipeline's own output."""
 
 import json
 import re
@@ -6,14 +6,25 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .pipeline import EVENTS, HOST, LIVE, PERSONAS, TEAM, card, json_lines
+from .pipeline import (
+    CHAT,
+    DETAILS,
+    EVENTS,
+    HOST,
+    LIVE,
+    PERSONAS,
+    STUDIO,
+    TEAM,
+    card,
+    json_lines,
+)
 
 STAGES = {
     "thinking": "idea",
+    "changing": "idea",
     "briefed": "draw",
     "drafted": "draw",
     "reviewing": "review",
-    "reviewed": "review",
     "finished": "done",
     "failed": "failed",
 }
@@ -22,134 +33,122 @@ STAGES = {
 def designers() -> list[dict[str, str]]:
     people = []
     for name in PERSONAS:
-        about, body = card("personas", name)
-        question = re.search(r"You ask: (.+?\?)", body)
+        about, _ = card("personas", name)
         people.append(
-            {"id": name, "name": about["name"], "asks": question[1] if question else about["suits"]}
+            {"id": name, "name": about["called"], "role": about["name"], "line": about["line"]}
         )
     return people
 
 
-def _short(text: str) -> str:
-    return re.split(r"(?<=[.!?])\s", text.strip(), maxsplit=1)[0]
+def _color(entry: str) -> str | None:
+    match = re.match(r"\s*(#[0-9a-fA-F]{6})\b", entry)
+    return match[1] if match else None
 
 
-def _color(entry: str) -> dict[str, str] | None:
-    match = re.match(r"\s*(#[0-9a-fA-F]{6})\b[\s:–-]*(.*)", entry)
-    return {"hex": match[1], "job": match[2]} if match else None
+def _draft(member: dict[str, Any], event: dict[str, Any]) -> None:
+    """A draft that nobody judged yet is replaced by the next one. A wish of the client starts
+    one new draft, and the corrections that follow belong to it."""
+    drafts, version = member["drafts"], event["version"]
+    versions = [draft["version"] for draft in drafts]
+    if "base" in event:
+        member["wish"] = True
+        base = versions.index(event["base"]) + 1 if event["base"] in versions else 0
+        drafts.append({"version": version, "from": base})
+    elif drafts and (member["wish"] or not member["judged"]):
+        drafts[-1]["version"] = version
+    else:
+        drafts.append({"version": version, "from": 0})
+    member["judged"] = event["kind"] == "edited"
 
 
-def _says(event: dict[str, Any]) -> list[dict[str, Any]]:
+def _follow(member: dict[str, Any], event: dict[str, Any]) -> None:
+    """Moves one designer on by one step."""
     kind = event["kind"]
-    if kind == "researching" and event.get("again"):
-        return [{"who": "studio", "text": "The designers start the research again with your note."}]
-    if kind == "researching":
-        return [{"who": p["id"], "text": f"I always ask: {p['asks']}"} for p in designers()]
-    if kind == "researched":
-        lines = [
-            {"who": "studio", "text": "We will not use these clichés:", "items": event["cliches"]}
-        ]
-        lines += [
-            {"who": p["name"], "text": f"Why I am on this one: {p['reason']}"}
-            for p in event["personas"]
-        ]
-        return lines
-    who = event["persona"]
-    if who == TEAM:
-        text = {
-            "paused": "The designers stopped. What should they know?",
-            "resumed": "The designers carried on with the research.",
-        }.get(kind)
-        return [{"who": "studio", "text": text, "now": True}] if text else []
-    if kind == "asked":
-        known = f"I understand this is for: {event['audience']}." if event["audience"] else ""
-        if not event["questions"]:
-            return [{"who": who, "text": f"{known} I have what I need, so we can start.".strip()}]
-        count = len(event["questions"])
-        ask = "One quick question" if count == 1 else f"{count} quick questions"
-        return [{"who": who, "text": f"{known} {ask} before the designers start.".strip()}]
-    if kind == "answered":
-        reply = {
-            "answered": "Thank you. The designers start now.",
-            "skipped": "No problem. The designers start with what you gave us.",
-            "late": "I did not hear from you, so the designers start with what you gave us.",
-            "note": "Thank you. The designers start with that.",
-        }[event["how"]]
-        said = [f"{answer['question']} {answer['answer']}" for answer in event["answers"]]
-        lines = [{"who": "you", "text": "", "items": said, "to": [who]}] if said else []
-        return [*lines, {"who": who, "text": reply, "now": True}]
-    if kind == "paused":
-        return [{"who": who, "text": "I stopped. What should I do differently?", "now": True}]
-    if kind == "resumed":
-        waited = "I did not hear from you, so I carried on." if event["late"] else "I carried on."
-        return [{"who": who, "text": waited}]
-    if kind == "steered":
-        return [{"who": who, "text": "Understood. I will work that in."}]
-    if kind == "briefed" and event["revised"]:
-        return [
-            {"who": who, "text": "What I changed for you:", "items": event["considered"][:4]},
-            {"who": who, "title": event["title"], "text": event["idea"]},
-        ]
+    member["stage"] = STAGES.get(kind, member["stage"])
+    member["paused"] = kind == "paused"
     if kind == "briefed":
-        dropped = [idea for idea in event["considered"] if "chosen" not in idea.lower()][:3]
         colors = [color for color in map(_color, event["color"]) if color]
-        lines = [{"who": who, "text": "Ideas I dropped:", "items": dropped}] if dropped else []
-        lines.append({"who": who, "title": event["title"], "text": event["idea"]})
-        if colors:
-            lines.append({"who": who, "text": "Each color has a job:", "colors": colors})
-        lines.append({"who": who, "text": f"The type: {event['type']}"})
-        return lines
-    if kind == "drafted":
-        version = event["version"]
-        return [{"who": who, "text": f"Draft {version} is on the wall.", "draft": version}]
-    if kind == "reviewed":
-        if event["approve"]:
-            return [{"who": who, "text": "I checked it again. I approve this one."}]
-        fixes = [_short(fix) for fix in event["fixes"][:3]]
-        return [{"who": who, "text": "I am not happy yet. I will fix this:", "items": fixes}]
-    if kind == "kept":
-        text = f"That change made it worse. I went back to draft {event['version']}."
-        return [{"who": who, "text": text, "draft": event["version"]}]
-    if kind == "finished":
-        return [{"who": who, "text": "My poster is ready."}]
-    if kind == "failed":
-        return [{"who": who, "text": "I could not finish my poster this time."}]
-    return []
+        member.update(title=event["title"], styles=event["styles"], colors=colors)
+        # Runs made before the notebooks existed only have the idea.
+        old = [{"heading": event["title"], "text": event.get("idea", "")}]
+        member["pages"] += [{**page, "draft": None} for page in event.get("notebook", old)]
+    elif kind in {"drafted", "edited"}:
+        _draft(member, event)
+    elif kind == "reviewed":
+        member["judged"] = True
+        if page := event.get("page"):
+            member["pages"].append({**page, "draft": len(member["drafts"]) - 1})
+    if kind in {"finished", "chosen", "edited"} and (version := event.get("version")):
+        versions = [draft["version"] for draft in member["drafts"]]
+        if member["wish"] and version not in versions:  # the first try was better
+            versions[-1] = member["drafts"][-1]["version"] = version
+        member["wish"] = False
+        member["final"] = versions.index(version) if version in versions else None
+        member["chosen"] = kind != "finished"
+
+
+def conversation(run_dir: Path) -> list[dict[str, Any]]:
+    """Every chat line. A question about whom to ask stays open until the client chose."""
+    lines = json_lines(run_dir / CHAT)
+    settled = {line["re"] for line in lines if line.get("settles")}
+    said = []
+    for line in lines:
+        offer = line["who"] == STUDIO and line.get("change", False) and line["id"] not in settled
+        said.append(
+            {key: line.get(key) for key in ("id", "who", "to", "text", "about")} | {"offer": offer}
+        )
+    return said
 
 
 def report(run_dir: Path) -> dict[str, Any]:
-    """The conversation so far, and where each chosen designer is."""
-    messages: list[dict[str, Any]] = []
+    """Where the host and each chosen designer are, and what was said."""
     team: dict[str, dict[str, Any]] = {}
-    paused = False
+    paused = asked = False
     questions: list[dict[str, Any]] = []
-    heard = set()
+    known: list[str] = []
     for event in json_lines(run_dir / EVENTS):
-        if event["kind"] == "steered" and event["id"] not in heard:
-            heard.add(event["id"])  # a note to everyone reaches three designers but was said once
-            messages.append({"who": "you", "text": event["text"], "to": event["to"]})
-        messages += _says(event)
-        if event.get("persona") in {HOST, TEAM}:
-            paused = event["kind"] == "paused"
-        if event["kind"] in {"asked", "answered"}:
-            questions = event.get("questions", [])
-        if event["kind"] == "researched":
-            team = {p["name"]: {"id": p["name"], "stage": "waiting"} for p in event["personas"]}
-        member = team.get(event.get("persona", ""))
-        if member is None:
-            continue
-        member["stage"] = STAGES.get(event["kind"], member["stage"])
-        member["paused"] = event["kind"] == "paused"
-        if event["kind"] == "briefed":
-            colors = [color["hex"] for color in map(_color, event["color"]) if color]
-            member.update(title=event["title"], styles=event["styles"], colors=colors)
-        if "version" in event:
-            member["draft"] = event["version"]
+        kind, who = event["kind"], event.get("persona", "")
+        if who in {HOST, TEAM}:
+            paused = kind == "paused"
+        if kind == "asked":
+            asked, questions, known = True, event["questions"], [event["audience"]]
+        elif kind == "answered":
+            questions = []
+            known += [answer["answer"] for answer in event["answers"]]
+        elif kind == "researching":
+            asked = True
+        elif kind == "researched":
+            # Older runs also stored the reason for each choice.
+            names = [p["name"] if isinstance(p, dict) else p for p in event["personas"]]
+            team = {
+                name: {
+                    "id": name,
+                    "stage": "waiting",
+                    "paused": False,
+                    "pages": [],
+                    "drafts": [],
+                    "final": None,
+                    "chosen": False,
+                    "judged": False,
+                    "wish": False,
+                }
+                for name in names
+            }
+        elif member := team.get(who):
+            _follow(member, event)
+    details = run_dir / DETAILS
     return {
-        "messages": messages,
-        "team": list(team.values()),
+        "team": [
+            {key: value for key, value in member.items() if key not in {"judged", "wish"}}
+            for member in team.values()
+        ],
         "paused": paused,
+        "ready": asked and not questions,
         "questions": questions,
+        "details": details.read_text().strip()
+        if details.exists()
+        else ", ".join(dict.fromkeys(filter(None, known))),
+        "chat": conversation(run_dir),
     }
 
 
@@ -190,31 +189,26 @@ def partial_json(text: str) -> dict[str, Any]:
     return {}
 
 
-def _texts(value: Any) -> list[str]:
-    return [item for item in value if isinstance(item, str) and item] if value else []
+def _page(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict) or not value.get("heading"):
+        return None
+    # A color code that is still being written would show as text.
+    text = re.sub(r"\{[^}]*$", "", value.get("text") or "")
+    return {"heading": value["heading"], "text": text}
 
 
 def _now(state: dict[str, Any]) -> dict[str, Any]:
-    """What to show of the model output a designer is writing."""
+    """What to show of the model output a designer is writing. The research stays private."""
     step, text = state["step"], state["text"]
     now: dict[str, Any] = {"step": step, "since": state["since"]}
-    if step == "research":
-        found = partial_json(text)
-        notes = _texts(found.get("language")) + _texts(found.get("visual_links"))
-        now["searches"] = state["searches"][-3:]
-        now["items"] = [re.sub(r"\s*\(?https?://\S*", "", note) for note in notes[-2:]]
-    elif step in {"idea", "revise"}:
-        brief = partial_json(text)
-        now["items"] = _texts(brief.get("considered"))[-3:]
-        now["title"] = brief.get("title") or ""
-        now["text"] = brief.get("visual") or brief.get("idea") or ""
+    if step in {"idea", "revise"}:
+        pages = partial_json(text).get("notebook") or []
+        now["pages"] = [page for page in map(_page, pages) if page]
     elif step == "review":
-        now["items"] = [_short(fix) for fix in _texts(partial_json(text).get("fixes"))]
-    elif step == "stranger":
-        now["text"] = text.replace("*", "")
+        page = _page(partial_json(text).get("page"))
+        now["pages"] = [page] if page else []
     elif step == "draw":
         start = re.search(r"<!doctype html|<html", text, re.IGNORECASE)
-        now["planning"] = start is None
         now["html"] = text[start.start() :].split("```")[0] if start and "<body" in text else ""
     elif step == "change" and state["size"]:
         now["percent"] = min(95, 100 * len(text.encode()) // state["size"])

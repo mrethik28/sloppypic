@@ -2,56 +2,29 @@
 {% from "_personas.html" import avatar %}
 {% block title %}{{ project.request[:60] }} · SloppyPic{% endblock %}
 {% block scripts %}<script src="/static/studio.js" defer></script>{% endblock %}
+{% block status %}<p id="status" class="status" role="status"></p>{% endblock %}
 {% block content %}
 <div id="studio" class="studio" data-url="/api/projects/{{ project.id }}" data-files="/api/projects/{{ project.id }}/files/">
   <h1 class="visually-hidden">{{ project.request }}</h1>
-  <section class="talk" aria-label="Conversation with the designers">
-    <div class="talk-scroll">
-    <div class="bubble you">
-      {% if project.references %}<div class="references">{% for url in project.references %}<img src="{{ url }}" alt="Your reference image {{ loop.index }}">{% endfor %}</div>{% endif %}
-      <p>{{ project.request }}</p>
-      {% if project.audience %}<small>For: {{ project.audience }}</small>{% endif %}
-      {% if project.style %}<small>Style: {{ project.style | title }}</small>{% endif %}
-    </div>
-    <div id="thread" class="thread" role="log" aria-live="polite"></div>
-    <div id="live" class="live"></div>
-    <form id="questions" class="questions" aria-label="Questions from the Host" hidden></form>
+  <div id="wall" class="hall"></div>
+  <section class="side" aria-label="Designers and chat">
+    <div id="side-top" class="side-top"></div>
+    <p id="problem" class="notice" role="alert" hidden></p>
+    <div id="thread" class="chat" role="log" aria-label="Chat" hidden></div>
     <p id="notice" class="notice" role="alert" hidden></p>
-    </div>
-    <form id="steer" class="steer bar" hidden>
-      <label id="to" class="to" for="note">To everyone</label>
-      <textarea id="note" rows="1" maxlength="2000" placeholder="Change their course…"></textarea>
+    <form id="bar" class="bar" hidden>
+      <div id="tag" class="tag" hidden><img alt=""><span id="tag-text"></span>
+        <button id="untag" class="round light" type="button" aria-label="Chat in general instead"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+      <textarea id="note" rows="1" maxlength="2000" aria-label="Message"></textarea>
       <div class="bar-tools">
-        <div id="target" class="target" role="group" aria-label="Who gets the note"></div>
-        <button id="pause" class="tool" type="button">Stop</button>
-        <button id="say" class="send" type="submit" aria-label="Send note">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-        </button>
+        <button id="stop" class="tool" type="button" hidden>Stop</button>
+        <button id="send" class="send" aria-label="Send" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
       </div>
-      <p id="steer-error" class="notice" role="alert" hidden></p>
     </form>
   </section>
-  <section class="easels" aria-label="Posters">
-    <p id="status" class="status" role="status"></p>
-    <div id="easels" class="easel-row">
-      {% for _ in range(3) %}<div class="easel blank-easel" aria-hidden="true"><div class="sheet"></div></div>{% endfor %}
-    </div>
-  </section>
 </div>
-
 {% for designer in designers %}
-<template data-designer="{{ designer.id }}" data-name="{{ designer.name }}">{{ avatar(designer.id) }}</template>
+<template data-designer="{{ designer.id }}" data-name="{{ designer.name }}" data-role="{{ designer.role }}" data-line="{{ designer.line }}">{{ avatar(designer.id) }}</template>
 {% endfor %}
 <template data-designer="host" data-name="The Host">{{ avatar("host") }}</template>
-<template id="easel">
-  <article class="easel">
-    <div class="easel-top"><h2></h2></div>
-    <div class="sheet"><p class="sheet-note"></p></div>
-    <p class="easel-title"><strong></strong><span></span></p>
-    <ol class="steps"><li>Idea</li><li>Draw</li><li>Review</li></ol>
-    <button class="stop" type="button">Stop and steer</button>
-    <p class="easel-now"></p>
-    <div class="easel-links"></div>
-  </article>
-</template>
 {% endblock %}

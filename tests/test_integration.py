@@ -44,6 +44,11 @@ def test_register_home_and_settings_render(app_environment):
         for example in EXAMPLES:
             assert client.get(f"/static/wall/{example}.webp").status_code == 200
         assert client.get("/settings").status_code == 200
+        profile = client.get("/profile")
+        assert "designer@example.com" in profile.text
+        assert 'action="/logout"' in profile.text
+    with TestClient(app) as stranger:
+        assert stranger.get("/profile", follow_redirects=False).status_code != 200
 
 
 def test_session_and_secret_survive_application_restart(app_environment):

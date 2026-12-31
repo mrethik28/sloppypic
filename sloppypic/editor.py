@@ -1,8 +1,13 @@
 """Authenticated HTML poster editing and export regeneration."""
 
+import asyncio
+import contextlib
 import json
 import os
 import re
+import signal
+import sys
+import tempfile
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -10,12 +15,14 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from . import poster as poster_renderer
 from .auth import connect, csrf_token, require_user, validate_csrf
+from .touchup import designer_name, persona_of
 
 router = APIRouter()
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
@@ -64,6 +71,15 @@ _FONT_FILE_HOST = "fonts.gstatic.com"
 
 class SaveRequest(BaseModel):
     html: str = Field(min_length=1, max_length=5_000_000)
+
+
+class AskRequest(BaseModel):
+    html: str = Field(min_length=1, max_length=5_000_000)
+    note: str = Field(min_length=1, max_length=2_000)
+    parts: int = Field(ge=1, le=50)
+
+
+_asking: set[int] = set()  # people whose designer is working right now
 
 
 class _PosterInspector(HTMLParser):
@@ -176,6 +192,43 @@ def validate_poster_html(html: str) -> None:
         raise ValueError("the poster has no visible content")
 
 
+def validate_part(markup: str) -> None:
+    """Accept one balanced element without active content, to replace a part of a poster."""
+    inspector = _PosterInspector()
+    roots = []
+
+    class Roots(HTMLParser):
+        depth = 0
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if not self.depth:
+                roots.append(tag)
+            self.depth += tag not in _VOID_TAGS
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if not self.depth:
+                roots.append(tag)
+
+        def handle_endtag(self, tag: str) -> None:
+            self.depth -= 1
+
+    inspector.feed(markup)
+    inspector.close()
+    Roots().feed(markup)
+    if inspector.stack:
+        raise ValueError("tags are not balanced")
+    if len(roots) != 1 or roots[0] in {"html", "head", "body", "link", "meta", "style"}:
+        raise ValueError("expected exactly one element")
+
+
+def _brief(path: Path) -> dict:
+    try:
+        brief = json.loads(path.with_name("brief.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return brief if isinstance(brief, dict) else {}
+
+
 def _owned_poster(request: Request, project_id: str, poster: str) -> Path:
     user = require_user(request)
     if not _POSTER_NAME.fullmatch(poster):
@@ -197,14 +250,7 @@ def _owned_poster(request: Request, project_id: str, poster: str) -> Path:
 
 
 def _wanted_text(path: Path) -> list[str]:
-    brief_path = path.with_name("brief.json")
-    if not brief_path.is_file():
-        return []
-    try:
-        brief = json.loads(brief_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    wanted = brief.get("text", [])
+    wanted = _brief(path).get("text", [])
     return (
         wanted if isinstance(wanted, list) and all(isinstance(line, str) for line in wanted) else []
     )
@@ -220,13 +266,15 @@ def _export_url(project_id: str, poster: str, suffix: str) -> str:
 
 @router.get("/projects/{project_id}/posters/{poster}/edit", response_class=HTMLResponse)
 def edit_page(request: Request, project_id: str, poster: str) -> HTMLResponse:
-    _owned_poster(request, project_id, poster)
+    path = _owned_poster(request, project_id, poster)
     return templates.TemplateResponse(
         request=request,
         name="editor.html",
         context={
             "project_id": project_id,
-            "poster": poster,
+            "title": _brief(path).get("title") or poster.replace("-", " ").capitalize(),
+            "designer": designer_name(poster),
+            "persona": persona_of(poster),
             "csrf_token": csrf_token(request),
             "api_url": _api_url(project_id, poster),
             "png_url": _export_url(project_id, poster, "png"),
@@ -283,3 +331,76 @@ def save_poster(
         "png": _export_url(project_id, poster, "png"),
         "pdf": _export_url(project_id, poster, "pdf"),
     }
+
+
+async def _touch_up(request: Request, task: dict, environment: dict[str, str]) -> dict:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "sloppypic.touchup",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=environment,
+        start_new_session=True,
+    )
+    work = asyncio.create_task(process.communicate(json.dumps(task).encode()))
+    try:
+        # Stopping in the editor closes the connection, and that must stop the model too.
+        while not (await asyncio.wait({work}, timeout=0.5))[0]:
+            if await request.is_disconnected():
+                raise HTTPException(status_code=499, detail="Stopped")
+    finally:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            await process.wait()
+            work.cancel()
+    if process.returncode:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The designer could not finish this change.",
+        )
+    return json.loads(work.result()[0])
+
+
+@router.post("/api/projects/{project_id}/posters/{poster}/ask")
+async def ask_designer(
+    request: Request,
+    project_id: str,
+    poster: str,
+    payload: AskRequest,
+    x_csrf_token: Annotated[str, Header(alias="X-CSRF-Token")],
+) -> dict[str, object]:
+    """Return new versions of the marked parts. Nothing is saved until the person saves."""
+    path = _owned_poster(request, project_id, poster)
+    validate_csrf(request, x_csrf_token)
+    user = require_user(request)
+    try:
+        validate_poster_html(payload.html)
+        environment = os.environ | user.model_environment()
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"{error}."
+        ) from error
+    if user.id in _asking:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="A designer is already working for you."
+        )
+    _asking.add(user.id)
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / "poster.html"
+            page.write_text(payload.html, encoding="utf-8")
+            shown = await run_in_threadpool(poster_renderer.render, page, [])
+            task = {
+                "poster": poster,
+                "html": payload.html,
+                "note": payload.note,
+                "count": payload.parts,
+                "idea": _brief(path).get("idea", ""),
+                "picture": str(shown.png),
+            }
+            return await _touch_up(request, task, environment)
+    finally:
+        _asking.discard(user.id)

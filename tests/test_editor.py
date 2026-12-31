@@ -37,7 +37,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     connection.commit()
     connection.close()
 
-    current = SimpleNamespace(id=7)
+    current = SimpleNamespace(id=7, model_environment=dict)
     checked_tokens = []
 
     def connect():
@@ -159,3 +159,32 @@ def test_csrf_is_required_before_html_is_replaced(project):
     )
     assert response.status_code == 403
     assert (project.folder / "poster.html").read_text() == PAGE
+
+
+@pytest.mark.parametrize(
+    "markup, message",
+    [
+        ("<g><script>alert(1)</script></g>", "script"),
+        ('<g onclick="alert(1)"></g>', "event handlers"),
+        ('<use href="https://evil.test/a.svg#x"/>', "external"),
+        ("<g></g><g></g>", "exactly one"),
+        ("just words", "exactly one"),
+        ("<g><rect></g>", "balanced"),
+    ],
+)
+def test_designer_parts_with_active_or_broken_markup_are_refused(markup, message):
+    with pytest.raises(ValueError, match=message):
+        editor.validate_part(markup)
+
+
+def test_designer_parts_accept_plain_drawings():
+    editor.validate_part('<g data-part="1" id="bell"><path d="M0 0h9"/><use href="#knob"/></g>')
+
+
+def test_asking_needs_a_valid_token_and_ownership(project):
+    task = {"html": PAGE, "note": "bigger", "parts": 1}
+    url = "/api/projects/project-1/posters/reducer/ask"
+    assert project.client.post(url, json=task, headers={"X-CSRF-Token": "no"}).status_code == 403
+    project.current.id = 8
+    answer = project.client.post(url, json=task, headers={"X-CSRF-Token": "test-csrf"})
+    assert answer.status_code == 404

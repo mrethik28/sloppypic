@@ -1,71 +1,83 @@
-<!doctype html>
+{% from "_personas.html" import avatar %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Edit {{ poster }} · SloppyPic</title>
+  <title>Edit {{ title }} · SloppyPic</title>
   <link rel="stylesheet" href="/static/fonts.css">
   <link rel="stylesheet" href="/static/editor.css">
   <script src="/static/editor.js" defer></script>
 </head>
-<body class="editor-page" data-editor data-api="{{ api_url }}">
-  <header class="topbar">
-    <div class="identity">
-      <a class="back" href="/projects/{{ project_id }}" aria-label="Back to project">←</a>
-      <div>
-        <span class="eyebrow">SloppyPic</span>
-        <h1>{{ poster }}</h1>
-      </div>
+<body data-api="{{ api_url }}" data-designer="{{ designer }}">
+  <header>
+    <a class="back" href="/projects/{{ project_id }}" aria-label="Back to the posters"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></a>
+    <h1>{{ title }}</h1>
+    <div class="tools" role="group" aria-label="History">
+      <button id="undo" type="button" title="Undo (⌘Z)" disabled>Undo</button>
+      <button id="redo" type="button" title="Redo (⇧⌘Z)" disabled>Redo</button>
     </div>
-    <div class="document-actions">
-      <span id="save-status" class="save-status" role="status">Loading poster…</span>
-      <a id="png-link" class="export-link" href="{{ png_url }}" target="_blank" rel="noopener">PNG <span aria-hidden="true">↗</span></a>
-      <a id="pdf-link" class="export-link" href="{{ pdf_url }}" target="_blank" rel="noopener">PDF <span aria-hidden="true">↗</span></a>
-      <button id="save" class="primary" type="button" disabled>Save</button>
+    <div class="tools zoom" role="group" aria-label="Zoom">
+      <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+      <button id="zoom-now" type="button" title="Fit the poster (⌘0)">100%</button>
+      <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
     </div>
+    <span id="save-status" role="status">Opening</span>
+    <a id="png-link" class="link" href="{{ png_url }}" target="_blank" rel="noopener">PNG</a>
+    <a id="pdf-link" class="link" href="{{ pdf_url }}" target="_blank" rel="noopener">PDF</a>
+    <button id="save" class="primary" type="button" title="Save (⌘S)" disabled>Save</button>
   </header>
 
-  <div class="toolbar" role="toolbar" aria-label="Poster editing tools">
-    <div class="tool-group history-tools">
-      <button id="undo" class="tool-button" type="button" title="Undo (⌘Z)" disabled><span aria-hidden="true">↶</span> Undo</button>
-      <button id="redo" class="tool-button" type="button" title="Redo (⇧⌘Z)" disabled><span aria-hidden="true">↷</span> Redo</button>
-    </div>
-    <span class="tool-divider" aria-hidden="true"></span>
-    <div class="tool-group color-tools">
-      <label class="color-control" title="Text color, or line color for stroked SVG elements">
-        <input id="foreground" type="color" value="#111111" aria-label="Foreground color">
-        <span>Foreground</span>
-      </label>
-      <label class="color-control" title="Selected element fill, or canvas color when nothing is selected">
-        <input id="background" type="color" value="#ffffff" aria-label="Background or fill color">
-        <span>Background</span>
-      </label>
-    </div>
-    <span class="tool-divider" aria-hidden="true"></span>
-    <p class="tool-hint"><strong>Double-click</strong> text to edit · drag to move · drag the corner to resize</p>
-  </div>
+  <nav class="side" aria-label="Layers">
+    <h2>Layers</h2>
+    <div id="layers"></div>
+  </nav>
 
-  <main id="workspace" class="workspace">
-    <div id="poster-fit" class="poster-fit">
-      <div id="poster-scale" class="poster-scale">
-        <iframe
-          id="poster-frame"
-          class="poster-frame"
-          title="Editable poster canvas"
-          sandbox="allow-same-origin"
-          referrerpolicy="no-referrer"
-        ></iframe>
-        <div id="selection" class="selection" hidden aria-hidden="true">
-          <span id="resize-handle" class="resize-handle" title="Resize selected element"></span>
-        </div>
-        <textarea id="text-editor" class="text-editor" aria-label="Edit poster text" spellcheck="false" hidden></textarea>
-      </div>
+  <main id="workspace">
+    <div id="stage">
+      <iframe id="poster-frame" title="Poster" sandbox="allow-same-origin" referrerpolicy="no-referrer" tabindex="-1"></iframe>
+      <svg id="overlay" viewBox="0 0 1080 1350" aria-hidden="true"></svg>
+      <textarea id="typing" wrap="off" aria-label="Poster text" spellcheck="false" autocomplete="off" autocapitalize="off" tabindex="-1"></textarea>
     </div>
   </main>
 
-  <div id="save-error" class="notice error" role="alert" hidden></div>
-  <aside id="issues" class="notice issues" aria-label="Automatic poster checks" hidden></aside>
-  <footer class="footer-hint">Arrow keys nudge · Shift + arrow moves 10 px · ⌘/Ctrl + S saves · Esc cancels text editing</footer>
+  <aside class="side" aria-label="Selected part">
+    <div class="panel">
+      <section>
+        <h2>Arrange</h2>
+        <div class="grid">
+          <button id="forward" type="button" title="Bring forward (])" disabled>Forward</button>
+          <button id="backward" type="button" title="Send backward ([)" disabled>Backward</button>
+          <button id="group" type="button" title="Group (⌘G)" disabled>Group</button>
+          <button id="ungroup" type="button" title="Ungroup (⇧⌘G)" disabled>Ungroup</button>
+          <button id="duplicate" type="button" title="Duplicate (⌘D)" disabled>Duplicate</button>
+          <button id="remove" type="button" title="Delete (⌫)" disabled>Delete</button>
+        </div>
+      </section>
+      <section id="type" hidden>
+        <h2>Letters</h2>
+        <label class="field"><span>Font</span><select id="font"></select></label>
+        <label class="field"><span>Size</span><input id="size" type="number" min="8" max="1200" inputmode="numeric"></label>
+      </section>
+      <section>
+        <h2 id="colors-title">Poster colors</h2>
+        <div id="colors"></div>
+      </section>
+      <section id="issues" hidden>
+        <h2>Check these</h2>
+        <ul></ul>
+      </section>
+    </div>
+    <div class="ask">
+      <p id="reply" role="status" hidden><span id="reply-text"></span> <button id="reply-undo" type="button" hidden>Undo this</button></p>
+      <form id="ask">
+        <h2>{{ avatar(persona) }}Ask {{ designer }}</h2>
+        <div id="ask-tag" hidden><span id="ask-parts"></span><button id="ask-clear" type="button" aria-label="Clear the selection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+        <textarea id="ask-text" rows="2" maxlength="2000" aria-label="What should change?" disabled></textarea>
+        <div class="send"><button id="ask-stop" type="button" hidden>Stop</button><button id="ask-send" class="primary" disabled>Ask</button></div>
+      </form>
+    </div>
+  </aside>
+  <p id="error" role="alert" hidden></p>
 </body>
 </html>

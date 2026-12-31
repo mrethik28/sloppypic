@@ -3,7 +3,7 @@ import sys
 import time
 from pathlib import Path
 
-from .pipeline import FIX_ROUNDS, STYLES, make, remix
+from .pipeline import FIX_ROUNDS, STYLES, change, converse, make, remix
 
 
 def main() -> None:
@@ -31,11 +31,25 @@ def main() -> None:
     )
     again.add_argument("--with", dest="other", type=Path, help="cross it with this poster's idea")
 
+    for name, about in (
+        ("change", "change finished posters; the web app uses this"),
+        ("reply", "answer a chat message; the web app uses this"),
+    ):
+        command = commands.add_parser(name, help=about)
+        command.add_argument("run", type=Path, help="the folder of the request")
+        command.add_argument("id", help="the line to act on")
+
     for command in (new, again):
         command.add_argument(
             "--fixes", type=int, default=FIX_ROUNDS, help="most rounds of review fixes"
         )
     args = parser.parse_args()
+
+    if args.command == "change":
+        sys.exit(not change(args.run, args.id))
+    if args.command == "reply":
+        converse(args.run, args.id)
+        return
 
     if args.command == "make":
         if bool(args.request) == bool(args.file):

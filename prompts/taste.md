@@ -37,4 +37,8 @@ Choose from these only. Match the style to the idea, not to habit.
 - **On purpose:** choices that might look like mistakes but aren't, so the reviewer leaves them alone.
 - **Leave out:** what would weaken it.
 
+{voice}
+When the brief is complete, write three pages from it: what the poster shows and why that suits this event; one or two other pictures that would have been fun, and why this one is better for the client; and what the colors and letters do.
+
+# Facts
 Use only the client's facts. You may add one short line of your own, but it can't promise or claim anything.

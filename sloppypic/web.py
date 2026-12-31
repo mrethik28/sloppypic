@@ -31,11 +31,12 @@ MAX_STYLE_LENGTH = 500
 MAX_NOTE_LENGTH = 2_000
 MAX_AUDIENCE_LENGTH = 300
 MAX_ANSWER_LENGTH = 300
+MAX_DETAILS_LENGTH = 1_000
 LIVE_EVERY = 0.4  # seconds between two looks at a running job
 MAX_UPLOADS = 5
 MAX_JOBS_PER_USER = 2
 MAX_JOBS_GLOBAL = 4
-POSTER_FILENAME = re.compile(r"poster\.(html|png|pdf)|v\d+\.png")
+POSTER_FILENAME = re.compile(r"(poster|v\d+)\.(html|png|pdf)")
 REFERENCE_FILENAME = re.compile(r"reference-\d\.(png|jpg|webp)")
 EXAMPLES = {
     "books-storyteller": "The Bacon Bookmark, a book sale poster",
@@ -63,8 +64,37 @@ class Steer(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     personas: list[str] = Field(min_length=1, max_length=4)
-    action: Literal["pause", "say", "resume"]
-    text: str = Field(default="", max_length=MAX_NOTE_LENGTH)
+    action: Literal["pause", "resume"]
+
+
+class Message(BaseModel):
+    """A chat line to one designer about one draft, or to nobody in particular."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=MAX_NOTE_LENGTH)
+    to: str = ""
+    about: int = Field(default=0, ge=0)
+
+
+class Choice(BaseModel):
+    """Who acts on a wish from the general chat. Nobody is a valid choice."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    personas: list[str] = Field(max_length=4)
+
+
+class Details(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=MAX_DETAILS_LENGTH)
+
+
+class Version(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: int = Field(ge=1)
 
 
 class Answers(BaseModel):
@@ -92,6 +122,68 @@ class JobManager:
         self._lock = threading.Lock()
         self._active = 0
         self._by_user: Counter[int] = Counter()
+        self._changing: Counter[str] = Counter()
+        # Replies are short, so they never wait behind posters.
+        self._replies = ThreadPoolExecutor(max_workers=4, thread_name_prefix="reply")
+        self._answering: Counter[str] = Counter()
+
+    def changing(self, project_id: str) -> bool:
+        with self._lock:
+            return self._changing[project_id] > 0
+
+    def answering(self, project_id: str) -> bool:
+        with self._lock:
+            return self._answering[project_id] > 0
+
+    def _call(self, command: list[str], environment: dict[str, str]) -> bool:
+        result = self.runner(
+            command,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return result.returncode == 0
+
+    def change(
+        self, project_id: str, user_id: int, command: list[str], environment: dict[str, str]
+    ) -> None:
+        """Changes finished posters. The project itself stays complete, whatever happens."""
+        with self._lock:
+            self._changing[project_id] += 1
+
+        def work() -> None:
+            try:
+                self._call(command, environment)
+            finally:
+                with self._lock:
+                    self._changing[project_id] -= 1
+                self.release(user_id)
+
+        self._executor.submit(work)
+
+    def reply(
+        self,
+        project_id: str,
+        command: list[str],
+        environment: dict[str, str],
+        then: Callable[[], None],
+    ) -> None:
+        with self._lock:
+            self._answering[project_id] += 1
+
+        def work() -> None:
+            try:
+                self._call(command, environment)
+            finally:
+                try:
+                    then()
+                finally:
+                    with self._lock:
+                        self._answering[project_id] -= 1
+
+        self._replies.submit(work)
 
     def reserve(self, user_id: int) -> None:
         with self._lock:
@@ -124,15 +216,7 @@ class JobManager:
     ) -> None:
         try:
             self._set_status(project_id, "running")
-            result = self.runner(
-                command,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-            if result.returncode == 0:
+            if self._call(command, environment):
                 self._set_status(project_id, "complete")
             else:
                 self._set_status(
@@ -155,6 +239,7 @@ class JobManager:
 
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._replies.shutdown(wait=False, cancel_futures=True)
 
 
 def _user(request: Request) -> Any:
@@ -196,15 +281,24 @@ def _posters(row: Any) -> list[dict[str, Any]]:
                 "title": result.get("title", name),
                 "styles": result.get("styles", []),
                 "files": files,
+                # Changes with every edit, so browsers don't show an old picture.
+                "stamp": max(
+                    (result_path.parent / f"poster.{kind}").stat().st_mtime_ns for kind in files
+                )
+                // 1_000_000,
                 "edit_url": f"/projects/{row['id']}/posters/{name}/edit",
             }
         )
     return posters
 
 
-def _project_json(row: Any) -> dict[str, Any]:
+def _project_json(row: Any, jobs: JobManager) -> dict[str, Any]:
     from .studio import report
 
+    said = report(Path(row["run_dir"]))
+    active = row["status"] in {"queued", "running"}
+    if row["audience"] and not said["details"]:
+        said["details"] = row["audience"]
     return {
         "id": row["id"],
         "request": row["request"],
@@ -218,7 +312,9 @@ def _project_json(row: Any) -> dict[str, Any]:
             f"/api/projects/{row['id']}/references/{path.name}"
             for path in sorted(Path(row["run_dir"]).glob("reference-*"))
         ],
-        **report(Path(row["run_dir"])),
+        "working": active or jobs.changing(row["id"]),
+        "answering": jobs.answering(row["id"]),
+        **said,
     }
 
 
@@ -310,6 +406,66 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=PACKAGE_DIR / "templates")
 
+    def own(request: Request, project_id: str, user: Any, csrf: str) -> Any:
+        """The user's project, for a request that changes something."""
+        from .auth import connect, validate_csrf
+
+        validate_csrf(request, csrf)
+        with closing(connect()) as connection:
+            return _project(connection, project_id, user.id)
+
+    def environment_of(user: Any) -> dict[str, str]:
+        return {**os.environ, **user.model_environment()}
+
+    def command_line(*words: str) -> list[str]:
+        return [sys.executable, "-m", "sloppypic.cli", *words]
+
+    def pass_on(
+        row: Any, user: Any, personas: list[str], text: str, seen: int = 0, final: int = 0
+    ) -> None:
+        """Gives a wish to designers: at once if they are working, or else as a new job."""
+        from .pipeline import STEERING, TEAM, record
+        from .studio import report
+
+        run_dir, project_id = Path(row["run_dir"]), row["id"]
+        with closing(auth.connect()) as connection:  # the job may have ended since the message
+            running = _project(connection, project_id, user.id)["status"] in {"queued", "running"}
+        active = running or jobs.changing(project_id)
+        stages = {member["id"]: member["stage"] for member in report(run_dir)["team"]}
+        busy = [
+            name
+            for name in personas
+            if active and (name == TEAM or stages.get(name) not in {"done", "failed"})
+        ]
+        idle = [
+            name
+            for name in personas
+            if name not in busy and (run_dir / name / "result.json").exists()
+        ]
+
+        def leave(names: list[str], action: str) -> str:
+            line = {"id": uuid.uuid4().hex, "personas": names, "action": action, "text": text}
+            line |= {"version": seen, "final": final}
+            with (run_dir / STEERING).open("a") as file:
+                file.write(json.dumps(line, ensure_ascii=False) + "\n")
+            return line["id"]
+
+        if busy:
+            leave(busy, "say")
+        if idle:
+            jobs.reserve(user.id)
+            try:
+                environment = environment_of(user)
+                wish = leave(idle, "change")
+                for name in idle:
+                    record(run_dir, "changing", name)
+                jobs.change(
+                    project_id, user.id, command_line("change", str(run_dir), wish), environment
+                )
+            except Exception:
+                jobs.release(user.id)
+                raise
+
     def page(request: Request, name: str, **context: Any) -> Any:
         from .auth import csrf_token, get_current_user
 
@@ -323,22 +479,39 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             },
         )
 
+    def projects_of(user: Any) -> list[dict[str, Any]]:
+        with closing(auth.connect()) as connection:
+            rows = connection.execute(
+                "SELECT * FROM projects WHERE user_id = ? ORDER BY created_at DESC", (user.id,)
+            ).fetchall()
+        return [{**dict(row), "posters": _posters(row)} for row in rows]
+
+    @app.get("/profile", response_class=None)
+    def profile(request: Request, user: Annotated[Any, Depends(_user)]) -> Any:
+        return page(
+            request,
+            "profile.html",
+            projects=projects_of(user),
+            google_enabled=auth.google_enabled(),
+        )
+
     @app.get("/", response_class=None)
     def home(request: Request) -> Any:
-        from .auth import connect, get_current_user
+        from .auth import get_current_user
         from .pipeline import STYLES, card
+        from .studio import designers
 
         user = get_current_user(request)
-        projects = []
-        if user is not None:
-            with closing(connect()) as connection:
-                rows = connection.execute(
-                    "SELECT * FROM projects WHERE user_id = ? ORDER BY created_at DESC",
-                    (user.id,),
-                ).fetchall()
-            projects = [{**dict(row), "posters": _posters(row)} for row in rows]
+        projects = projects_of(user)[:6] if user is not None else []
         styles = [{"name": name, "suits": card("styles", name)[0]["suits"]} for name in STYLES]
-        return page(request, "home.html", projects=projects, styles=styles, examples=EXAMPLES)
+        return page(
+            request,
+            "home.html",
+            projects=projects,
+            styles=styles,
+            examples=EXAMPLES,
+            designers=designers(),
+        )
 
     @app.post("/api/projects", status_code=status.HTTP_202_ACCEPTED)
     def create_project(
@@ -360,8 +533,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             images = consume_uploads(upload_ids, user.id, run_dir)
             request_path = run_dir / "request.txt"
             request_path.write_text(request_text + "\n")
-            environment = os.environ.copy()
-            environment.update(user.model_environment())
+            environment = environment_of(user)
             created_at = datetime.now(UTC).isoformat()
             with closing(connect()) as connection:
                 connection.execute(
@@ -381,17 +553,9 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                 connection.commit()
                 row = _project(connection, project_id, user.id)
 
-            command = [
-                sys.executable,
-                "-m",
-                "sloppypic.cli",
-                "make",
-                "--ask",
-                "--file",
-                str(request_path),
-                "--out",
-                str(run_dir),
-            ]
+            command = command_line(
+                "make", "--ask", "--file", str(request_path), "--out", str(run_dir)
+            )
             for image in images:
                 command.extend(("--image", str(image)))
             if style:
@@ -405,7 +569,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             jobs.release(user.id)
             raise
         jobs.submit_reserved(project_id, user.id, command, environment)
-        return _project_json(row)
+        return _project_json(row, jobs)
 
     @app.get("/api/projects/{project_id}")
     def project_status(project_id: str, user: Annotated[Any, Depends(_user)]) -> dict[str, Any]:
@@ -413,7 +577,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
 
         with closing(connect()) as connection:
             row = _project(connection, project_id, user.id)
-        return _project_json(row)
+        return _project_json(row, jobs)
 
     @app.get("/api/projects/{project_id}/stream")
     async def project_stream(
@@ -426,8 +590,8 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         def look() -> tuple[dict[str, Any], dict[str, Any]]:
             with closing(connect()) as connection:
                 row = _project(connection, project_id, user.id)
-            running = row["status"] in {"queued", "running"}
-            return _project_json(row), live(Path(row["run_dir"])) if running else {}
+            project = _project_json(row, jobs)
+            return project, live(Path(row["run_dir"])) if project["working"] else {}
 
         first = await run_in_threadpool(look)
 
@@ -440,7 +604,7 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
                     yield f"event: project\ndata: {json.dumps(project)}\n\n"
                 if changes := feed.changes(now):
                     yield f"event: live\ndata: {json.dumps(changes)}\n\n"
-                if project["status"] not in {"queued", "running"}:
+                if not project["working"] and not project["answering"]:
                     return
                 await asyncio.sleep(LIVE_EVERY)
                 if await request.is_disconnected():
@@ -487,36 +651,152 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         user: Annotated[Any, Depends(_user)],
         csrf: Annotated[str, Header(alias="X-CSRF-Token")],
     ) -> dict[str, str]:
-        """Leaves a line for the pipeline, which reads it while a designer works."""
-        from .auth import connect, validate_csrf
+        """Stops designers, or lets them carry on."""
         from .pipeline import STEERING, TEAM
         from .studio import report
 
-        validate_csrf(request, csrf)
-        with closing(connect()) as connection:
-            row = _project(connection, project_id, user.id)
+        row = own(request, project_id, user, csrf)
         run_dir = Path(row["run_dir"])
+        if row["status"] not in {"queued", "running"} and not jobs.changing(project_id):
+            raise HTTPException(status.HTTP_409_CONFLICT, "These posters are already finished.")
         working = {
             member["id"]
             for member in report(run_dir)["team"]
             if member["stage"] not in {"done", "failed"}
         }
-        if row["status"] not in {"queued", "running"}:
-            raise HTTPException(status.HTTP_409_CONFLICT, "These posters are already finished.")
         if data.personas != [TEAM] and not working.issuperset(data.personas):
             raise HTTPException(status.HTTP_409_CONFLICT, "This designer is not working now.")
-        text = data.text.strip()
-        if data.action == "say" and not text:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Write a note first.")
         line = {
             "id": uuid.uuid4().hex,
             "personas": data.personas,
             "action": data.action,
-            "text": text,
+            "text": "",
         }
         with (run_dir / STEERING).open("a") as file:
             file.write(json.dumps(line, ensure_ascii=False) + "\n")
         return {"id": line["id"]}
+
+    @app.post("/api/projects/{project_id}/chat", status_code=status.HTTP_202_ACCEPTED)
+    def send_message(
+        request: Request,
+        project_id: str,
+        data: Message,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, str]:
+        """Answers a message. A designer acts on a wish; the general chat asks who should."""
+        from .pipeline import CHAT, STUDIO, chat, json_lines
+        from .studio import report
+
+        row = own(request, project_id, user, csrf)
+        run_dir = Path(row["run_dir"])
+        said = report(run_dir)
+        text = data.text.strip()
+        member = next((m for m in said["team"] if m["id"] == data.to), None)
+        if not text:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Write a message first.")
+        if data.to and member is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "This designer is not on the team.")
+        drafts = [draft["version"] for draft in member["drafts"]] if member else []
+        if data.about and data.about not in drafts:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "This draft does not exist.")
+        try:
+            environment = environment_of(user)
+        except ValueError as error:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+        if jobs.answering(project_id):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Wait for the answer first.")
+        final = drafts[member["final"]] if member and member["final"] is not None else 0
+        message = chat(run_dir, "you", text, to=data.to, about=data.about)
+
+        def act() -> None:
+            lines = json_lines(run_dir / CHAT)
+            answer = next((line for line in lines if line.get("re") == message), None)
+            if answer is None:
+                chat(run_dir, STUDIO, "I could not answer just now. Please try again.", to=data.to)
+            elif answer["change"] and data.to:
+                try:
+                    pass_on(row, user, [data.to], answer["note"], data.about, final)
+                except (JobLimit, ValueError) as error:
+                    chat(run_dir, STUDIO, getattr(error, "detail", str(error)), to=data.to)
+
+        jobs.reply(project_id, command_line("reply", str(run_dir), message), environment, act)
+        return {"id": message}
+
+    @app.post("/api/projects/{project_id}/chat/{line_id}", status_code=status.HTTP_202_ACCEPTED)
+    def choose_designers(
+        request: Request,
+        project_id: str,
+        line_id: str,
+        data: Choice,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, bool]:
+        from .pipeline import CHAT, STUDIO, TEAM, chat, json_lines
+        from .studio import designers, report
+
+        row = own(request, project_id, user, csrf)
+        run_dir = Path(row["run_dir"])
+        said = report(run_dir)
+        if not any(line["id"] == line_id and line["offer"] for line in said["chat"]):
+            raise HTTPException(status.HTTP_409_CONFLICT, "This was already decided.")
+        team = [member["id"] for member in said["team"]]
+        if not set(data.personas) <= set(team or [TEAM]):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "This designer is not on the team.")
+        note = next(line["note"] for line in json_lines(run_dir / CHAT) if line["id"] == line_id)
+        if data.personas:
+            try:
+                pass_on(row, user, data.personas, note)
+            except ValueError as error:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+        names = {person["id"]: person["name"] for person in designers()}
+        chosen = [names.get(name, "the designers") for name in data.personas]
+        everyone = len(chosen) > 1 and len(chosen) == len(team)
+        told = "everyone" if everyone else " and ".join(chosen)
+        text = f"I told {told}." if chosen else "Fine, the posters stay as they are."
+        chat(run_dir, STUDIO, text, re=line_id, settles=True)
+        return {"ok": True}
+
+    @app.put("/api/projects/{project_id}/details")
+    def correct_details(
+        request: Request,
+        project_id: str,
+        data: Details,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, bool]:
+        """Corrects who and what the posters are for. The designers read it at their next step."""
+        from .pipeline import DETAILS
+
+        row = own(request, project_id, user, csrf)
+        path = Path(row["run_dir"]) / DETAILS
+        path.write_text(data.text.strip() + "\n")
+        return {"ok": True}
+
+    @app.post("/api/projects/{project_id}/posters/{name}/final")
+    def choose_draft(
+        request: Request,
+        project_id: str,
+        name: str,
+        data: Version,
+        user: Annotated[Any, Depends(_user)],
+        csrf: Annotated[str, Header(alias="X-CSRF-Token")],
+    ) -> dict[str, bool]:
+        """Makes another draft the finished poster. The client's edits stay as a draft."""
+        from .pipeline import choose
+        from .studio import report
+
+        row = own(request, project_id, user, csrf)
+        run_dir = Path(row["run_dir"])
+        member = next((m for m in report(run_dir)["team"] if m["id"] == name), None)
+        if member is None or data.version not in [d["version"] for d in member["drafts"]]:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "This draft does not exist.")
+        active = row["status"] in {"queued", "running"} or jobs.changing(project_id)
+        done = (run_dir / name / "result.json").exists()
+        if not done or (active and member["stage"] not in {"done", "failed"}):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Wait until this designer is ready.")
+        choose(run_dir / name, data.version)
+        return {"ok": True}
 
     @app.get("/projects/{project_id}", response_class=None)
     def project_page(
@@ -528,7 +808,9 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
             row = _project(connection, project_id, user.id)
         from .studio import designers
 
-        return page(request, "project.html", project=_project_json(row), designers=designers())
+        return page(
+            request, "project.html", project=_project_json(row, jobs), designers=designers()
+        )
 
     @app.get("/api/projects/{project_id}/references/{name}")
     def project_reference(
@@ -563,6 +845,8 @@ def create_app(database: Path | None = None, runs_dir: Path | None = None) -> Fa
         path = (run_dir / parts[0] / parts[1]).resolve()
         if path.parent.parent != run_dir or not path.is_file():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
-        return FileResponse(path)
+        # A poster is written by a model, so its HTML may not act as part of this site.
+        headers = {"Content-Security-Policy": "sandbox"} if path.suffix == ".html" else None
+        return FileResponse(path, headers=headers)
 
     return app

@@ -2,8 +2,10 @@
 
 import json
 import re
+import shutil
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -21,6 +23,10 @@ TEAM = "team"  # a steering line for every designer
 LIVE = "live"  # a folder with what each designer is writing right now
 HOST = "host"  # speaks with the client before the designers start
 ANSWERS = "answers.json"
+DETAILS = "details.txt"  # the client's own correction of who and what the poster is for
+CLIENT = "client.json"  # what the host found out, for changes after the run
+CHAT = "chat.jsonl"
+STUDIO = "studio"  # answers in the chat when no designer is addressed
 ANSWER_LIMIT = 300  # seconds the host waits for answers
 PAUSE_LIMIT = 180  # seconds a stopped designer waits before carrying on
 POLISH_ROUNDS = 2
@@ -67,6 +73,13 @@ RESEARCH = _object(
         "items": _object(name={"type": "string", "enum": PERSONAS}, reason=TEXT),
     },
 )
+PAGE = _object(heading=TEXT, text=TEXT)
+
+
+def _pages(count: int) -> dict:
+    return {"type": "array", "minItems": count, "maxItems": count, "items": PAGE}
+
+
 BRIEF = _object(
     considered=_texts("the ideas you weighed, one line each"),
     title={"type": "string", "description": "a short name for the idea"},
@@ -78,6 +91,7 @@ BRIEF = _object(
     text=_texts("one entry per line on the poster, only the words themselves"),
     on_purpose=_texts(),
     leave_out=_texts(),
+    notebook=_pages(3),
 )
 PROBLEMS = _object(problems=_texts())
 REVIEW = _object(
@@ -88,10 +102,12 @@ REVIEW = _object(
         "description": "the stronger poster overall. If there is only one image, say latest",
     },
     fixes=_texts(),
+    page=PAGE,
 )
+TALK = _object(change={"type": "boolean"}, note=TEXT, reply=TEXT)
 
 
-def fill(name: str, **values: str) -> str:
+def fill(name: str, /, **values: str) -> str:
     template = (PROMPTS / f"{name}.md").read_text()
     # One pass, so braces inside a value are never treated as another placeholder.
     return re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), template)
@@ -101,6 +117,11 @@ def card(kind: str, name: str) -> tuple[dict[str, str], str]:
     """A persona or style: what it suits, and its text."""
     _, head, body = (PROMPTS / kind / f"{name}.md").read_text().split("---\n", 2)
     return dict(line.split(": ", 1) for line in head.strip().splitlines()), body.strip()
+
+
+def voice(persona: str) -> str:
+    about = card("personas", persona)[0]
+    return fill("voice", name=about["called"], voice=about["voice"])
 
 
 def style_text(styles: list[str]) -> str:
@@ -190,9 +211,25 @@ class Live:
 class Steered(Exception):
     """The client stopped a designer and asked for something else."""
 
-    def __init__(self, notes: list[str]) -> None:
+    def __init__(self, notes: list[str], version: int = 0) -> None:
         super().__init__("; ".join(notes))
         self.notes = notes
+        self.version = version  # the draft the client was looking at
+
+
+def record(out: Path, kind: str, persona: str = "", **data) -> None:
+    """Adds one step to the history of a run."""
+    line = json.dumps({"kind": kind, "persona": persona, **data}, ensure_ascii=False)
+    with (out / EVENTS).open("a") as file:
+        file.write(line + "\n")
+
+
+def chat(out: Path, who: str, text: str, to: str = "", **data) -> str:
+    """Adds one line to a conversation: with one designer, or with the studio if to is empty."""
+    line = {"id": uuid.uuid4().hex, "who": who, "to": to, "text": text, **data}
+    with (out / CHAT).open("a") as file:
+        file.write(json.dumps(line, ensure_ascii=False) + "\n")
+    return line["id"]
 
 
 @dataclass
@@ -216,9 +253,8 @@ class Run:
 
     def tell(self, kind: str, persona: str = "", **data) -> None:
         """Records a step for anyone watching the run."""
-        line = json.dumps({"kind": kind, "persona": persona, **data}, ensure_ascii=False)
-        with self._lock, (self.out / EVENTS).open("a") as file:
-            file.write(line + "\n")
+        with self._lock:
+            record(self.out, kind, persona, **data)
 
     def quiet(self, who: str) -> None:
         """Clears a designer's live output."""
@@ -261,6 +297,11 @@ class Run:
         if self.answers:
             told = [f"{answer['question']} {answer['answer']}" for answer in self.answers]
             parts.append(f"The client answered these questions:\n{bullets(told)}")
+        if (details := self.out / DETAILS).exists():
+            parts.append(
+                "The client corrected these details. They override anything above:\n"
+                f"{details.read_text().strip()}"
+            )
         names = dict.fromkeys([TEAM, who])
         if notes := [note for name in names for note in self._notes.get(name, [])]:
             parts.append(
@@ -273,14 +314,14 @@ class Run:
         """Waits while this designer is stopped. Raises Steered if the client left a note."""
         if not who or not self._pending(who):
             return
-        notes, paused, told = [], False, False
+        notes, paused, told, version = [], False, False, 0
         deadline = time.monotonic() + PAUSE_LIMIT
         while True:
             for line in self._unread(who, mark=True):
                 paused = line["action"] == "pause"
                 if line["action"] == "say":
                     notes.append(line["text"])
-                    self.tell("steered", who, id=line["id"], text=line["text"], to=line["personas"])
+                    version = line.get("version", 0)
             late = time.monotonic() > deadline
             if not paused or late:
                 break
@@ -291,7 +332,7 @@ class Run:
             time.sleep(0.3)
         if notes:
             self._notes.setdefault(who, []).extend(notes)
-            raise Steered(notes)
+            raise Steered(notes, version)
         if told:
             self.tell("resumed", who, late=late)
 
@@ -439,6 +480,7 @@ def write_brief(run: Run, name: str, findings: dict, taken: list[dict], fuse: bo
                 "taste",
                 brief_schema(1 if run.style else 2 if fuse else 1, free),
                 persona=card("personas", name)[1],
+                voice=voice(name),
                 research=json.dumps(shared, indent=2, ensure_ascii=False),
                 taken=bullets(ideas),
                 styles=style_catalog(free),
@@ -473,20 +515,23 @@ def checked_brief(run: Run, label: str, prompt_name: str, schema: dict, **values
     return {"fact_problems": found, **brief}
 
 
-def tell_brief(run: Run, name: str, brief: dict, revised: bool = False) -> None:
-    shown = ("considered", "title", "idea", "color", "type", "styles")
-    run.tell("briefed", name, revised=revised, **{key: brief[key] for key in shown})
+def tell_brief(run: Run, name: str, brief: dict) -> None:
+    shown = ("notebook", "title", "color", "styles")
+    run.tell("briefed", name, **{key: brief[key] for key in shown})
 
 
-def revise(run: Run, brief: dict, folder: Path, notes: list[str]) -> tuple[dict, Path | None]:
+def revise(
+    run: Run, brief: dict, folder: Path, notes: list[str], version: int
+) -> tuple[dict, Path | None]:
     """Changes the brief to what the client said. Also returns the drawing to adapt, if any."""
     schema = brief_schema(len(brief["styles"]), STYLES)["properties"]
     changed = checked_brief(
         run,
         folder.name,
         "revise",
-        _object(redraw={"type": "boolean"}, **schema),
+        _object(redraw={"type": "boolean"}, **schema | {"notebook": _pages(1)}),
         persona=card("personas", brief["persona"])[1],
+        voice=voice(brief["persona"]),
         brief=brief_text(brief),
         notes=bullets(notes),
         current=" + ".join(brief["styles"]),
@@ -495,28 +540,41 @@ def revise(run: Run, brief: dict, folder: Path, notes: list[str]) -> tuple[dict,
     redraw = changed.pop("redraw")
     brief = {"persona": brief["persona"], **changed}
     (folder / "brief.json").write_text(json.dumps(brief, indent=2, ensure_ascii=False) + "\n")
-    tell_brief(run, folder.name, brief, revised=True)
-    # The client was looking at the newest draft.
-    drafts = sorted(folder.glob("v*.html"), key=lambda path: int(path.stem[1:]))
-    return brief, None if redraw or not drafts else drafts[-1]
+    tell_brief(run, folder.name, brief)
+    if redraw:
+        return brief, None
+    if version and (seen := folder / f"v{version}.html").exists():
+        return brief, seen
+    return brief, newest(folder)
 
 
-def build(run: Run, brief: dict, folder: Path) -> dict:
-    notes: list[str] = []
-    draft = None
+def newest(folder: Path) -> Path | None:
+    return max(folder.glob("v*.html"), key=lambda path: int(path.stem[1:]), default=None)
+
+
+def build(
+    run: Run, brief: dict, folder: Path, notes: list[str] | None = None, version: int = 0
+) -> dict:
+    """Makes the poster. With notes, changes an existing one, starting from that version."""
+    notes, draft = notes or [], None
     while True:
         try:
             if notes:
-                brief, draft = revise(run, brief, folder, notes)
+                brief, draft = revise(run, brief, folder, notes, version)
             said, notes = notes, []
             result, final = produce(run, brief, folder, draft, said)
             run.heed(folder.name)
             break
         except Steered as steered:
-            notes = notes + steered.notes
-    for suffix in (".html", ".png", ".pdf"):
-        (folder / f"poster{suffix}").write_bytes(final.with_suffix(suffix).read_bytes())
+            notes, version = notes + steered.notes, steered.version or version
+    hang(folder, final.stem)
     return result
+
+
+def hang(folder: Path, version: str) -> None:
+    """Makes one draft the finished poster."""
+    for suffix in (".html", ".png", ".pdf"):
+        shutil.copyfile(folder / f"{version}{suffix}", folder / f"poster{suffix}")
 
 
 def produce(
@@ -530,7 +588,8 @@ def produce(
         f"# {brief['title']}\n\n**Style:** {' + '.join(brief['styles'])}\n\n{text}\n"
     )
     system = f"{(PROMPTS / 'builder.md').read_text()}\n# How you must draw it\n{style}\n"
-    count = len(list(folder.glob("v*.html")))
+    last = newest(folder)
+    before = count = int(last.stem[1:]) if last else 0
 
     def draw(
         prompt: str, *images: Path, old: Path | None = None
@@ -549,8 +608,11 @@ def produce(
         path = folder / f"v{count}.html"
         path.write_text(html)
         shot = poster.render(path, brief["text"])
+        asked = {}
+        if notes and count == before + 1:  # the client's wish becomes a draft of its own
+            asked["base"] = int(draft.stem[1:]) if draft else 0
         run.log(f"{name}: v{count}" + (f", issues: {shot.issues}" if shot.issues else ""))
-        run.tell("drafted", name, version=count)
+        run.tell("drafted", name, version=count, **asked)
         return path, shot
 
     if draft:
@@ -561,7 +623,9 @@ def produce(
         )
     else:
         path, shot = draw(f"# Brief\n{text}")
-    for _ in range(1 if draft else POLISH_ROUNDS):
+    # A wish changes one thing in a finished poster, so it needs less checking than a new one.
+    rounds = min(run.fixes, 1) if draft else run.fixes
+    for _ in range(0 if draft else POLISH_ROUNDS):
         prompt = fill("polish", brief=text, issues=bullets(shot.issues), html=path.read_text())
         better = draw(prompt, shot.png, old=path)
         if better is None:
@@ -569,7 +633,7 @@ def produce(
         path, shot = better
 
     previous, reviews = None, []
-    for round_ in range(run.fixes + 1):
+    for round_ in range(rounds + 1):
         run.tell("reviewing", name)
         look = fill("stranger")
         stranger = run.ask(look, llm.SONNET, who=name, step="stranger", images=(shot.png,)).text
@@ -579,11 +643,15 @@ def produce(
         prompt = fill(
             "review",
             persona=character,
+            voice=voice(brief["persona"]),
             request=run.wish(name),
             brief=text,
             style=style,
             stranger=stranger,
             images=images,
+            next="If you ask for fixes, they are made and you see the poster again."
+            if round_ < rounds
+            else "This is the last round. The better image becomes the final poster as it is.",
         )
         shots = (previous[1].png, shot.png) if previous else (shot.png,)
         verdict = run.ask(
@@ -591,16 +659,15 @@ def produce(
         ).data
         reviews.append({"version": path.stem, "stranger": stranger, **verdict})
         run.log(f"{name}: {path.stem} {'approved' if verdict['approve'] else 'needs fixes'}")
-        run.tell("reviewed", name, approve=verdict["approve"], fixes=verdict["fixes"])
+        run.tell("reviewed", name, page=verdict["page"])
         if previous:
             broke = bool(shot.issues) and not previous[1].issues
             repaired = bool(previous[1].issues) and not shot.issues
             if broke or (verdict["better"] == "previous" and not repaired):
                 path, shot = previous
                 run.log(f"{name}: kept {path.stem}, the change made it worse")
-                run.tell("kept", name, version=int(path.stem[1:]))
                 break
-        if round_ == run.fixes or (verdict["approve"] and not shot.issues):
+        if round_ == rounds or (verdict["approve"] and not shot.issues):
             break
         fixes = bullets(shot.issues + verdict["fixes"])
         changed = draw(
@@ -644,13 +711,15 @@ def make(
     run.log("researching")
     run.tell("researching")
     findings = run.saved("research.json", lambda: research(run))
-    run.tell("researched", personas=findings["personas"], cliches=findings["cliches"][:3])
+    client = {"audience": run.audience, "answers": run.answers}
+    (out / CLIENT).write_text(json.dumps(client, ensure_ascii=False) + "\n")
+    run.tell("researched", personas=[person["name"] for person in findings["personas"]])
 
     def finish(brief: dict) -> dict:
         name = brief["persona"]
         try:
             result = run.saved(f"{name}/result.json", lambda: build(run, brief, out / name))
-            run.tell("finished", name)
+            run.tell("finished", name, version=int(result["final"][1:]))
             return result
         except Exception as error:  # noqa: BLE001 - one failed poster must not lose the other two
             run.log(f"{name}: failed: {error}")
@@ -678,6 +747,130 @@ def make(
     write_page(run)
     run.log(f"done, ${run.cost:.2f} at API prices: {out / 'index.html'}")
     return results
+
+
+def keep_edits(folder: Path) -> dict:
+    """Saves the client's own edits as a draft, before another draft takes the poster's place."""
+    path = folder / "result.json"
+    result = json.loads(path.read_text())
+    if (folder / "poster.html").read_bytes() == (folder / f"{result['final']}.html").read_bytes():
+        return result
+    number = int(newest(folder).stem[1:]) + 1
+    for suffix in (".html", ".png", ".pdf"):
+        shutil.copyfile(folder / f"poster{suffix}", folder / f"v{number}{suffix}")
+    result |= {"final": f"v{number}", "versions": number}
+    path.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    record(folder.parent, "edited", folder.name, version=number)
+    return result
+
+
+def choose(folder: Path, version: int) -> None:
+    """The client prefers another draft."""
+    result = keep_edits(folder)
+    hang(folder, f"v{version}")
+    result["final"] = f"v{version}"
+    (folder / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    record(folder.parent, "chosen", folder.name, version=version)
+
+
+def reopen(out: Path) -> Run:
+    """A finished run, with everything the client said about it."""
+    run = Run((out / "request.txt").read_text().strip(), out)
+    if (path := out / CLIENT).exists():
+        client = json.loads(path.read_text())
+        run.audience, run.answers = client["audience"], client["answers"]
+    return run
+
+
+def change(out: Path, wish_id: str) -> bool:
+    """Makes new drafts of finished posters from one line of the steering file."""
+    run, lines = reopen(out), json_lines(out / STEERING)
+    at = next(i for i, line in enumerate(lines) if line["id"] == wish_id)
+    wish = lines[at]
+    for line in lines[: at + 1]:
+        for name in line["personas"] if line["action"] in {"say", "change"} else []:
+            run._notes.setdefault(name, []).append(line["text"])
+
+    def work(name: str) -> bool:
+        folder = out / name
+        run._read[name] = at + 1
+        old = (folder / "brief.json").read_text()
+        final = 0
+        try:
+            edited = keep_edits(folder)
+            final = int(edited["final"][1:])
+            # Someone who looked at the finished poster saw their own edits on it.
+            version = final if wish.get("version", 0) in {0, wish.get("final")} else wish["version"]
+            result = build(run, json.loads(old), folder, [wish["text"]], version)
+            (folder / "result.json").write_text(
+                json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+            )
+            run.tell("finished", name, version=int(result["final"][1:]))
+            return True
+        except Exception as error:  # noqa: BLE001 - the poster stays as it was, and the client is told
+            run.log(f"{name}: change failed: {error}")
+            (folder / "brief.json").write_text(old)
+            run.tell("finished", name, **({"version": final} if final else {}))
+            chat(out, STUDIO, "That change did not work. Your poster is as it was.", to=name)
+            return False
+        finally:
+            run.quiet(name)
+
+    with ThreadPoolExecutor(len(wish["personas"])) as pool:
+        return all(pool.map(work, wish["personas"]))
+
+
+def converse(out: Path, message_id: str) -> None:
+    """Answers one chat message, and says if it asks for a change."""
+    lines = json_lines(out / CHAT)
+    at = next(i for i, line in enumerate(lines) if line["id"] == message_id)
+    message, who = lines[at], lines[at]["to"]
+    run, poster_now, images = reopen(out), "Not started yet.", ()
+    if who:
+        about, character = card("personas", who)
+        character = f"Your name is {about['called']}. {character}"
+        tone = about["voice"]
+        acting = "say what you are about to do. It isn't done yet."
+        if (path := out / who / "brief.json").exists():
+            brief = json.loads(path.read_text())
+            pages = [f"{page['heading']}: {page['text']}" for page in brief.get("notebook", [])]
+            poster_now = f"{brief_text(brief)}\n\nWhat you told the client:\n{bullets(pages)}"
+        shot = out / who / f"v{message.get('about', 0)}.png"
+        if shot.exists():
+            images = (shot,)
+            poster_now += "\n\nThe image is the draft the client is looking at."
+    else:
+        character = "You run a small poster studio. Three designers each make a poster."
+        tone = "friendly, brief and practical."
+        acting = "ask whose poster should change. Buttons with the names appear below your reply."
+        titles = [
+            f"{path.parent.name}: {json.loads(path.read_text())['idea']}"
+            for path in sorted(out.glob("*/brief.json"))
+        ]
+        poster_now = f"The posters:\n{bullets(titles)}"
+    earlier = [line for line in lines[:at] if line["to"] == who][-10:]
+    said = [f"{'Client' if x['who'] == 'you' else 'You'}: {x['text']}" for x in earlier]
+    prompt = fill(
+        "talk",
+        persona=character,
+        request=run.wish(who),
+        poster=poster_now,
+        thread="\n".join(said) or "Nothing yet.",
+        message=message["text"],
+        voice=tone,
+        acting=acting,
+    )
+    data = run.ask(prompt, llm.SONNET, schema=TALK, images=images).data
+    wanted = data["change"] and bool(data["note"].strip())
+    chat(
+        out,
+        who or STUDIO,
+        data["reply"],
+        to=who,
+        re=message_id,
+        change=wanted,
+        note=data["note"] if wanted else "",
+    )
 
 
 def remix(

@@ -25,4 +25,8 @@ Now: {current}. Keep it, unless the client asks for a different look. Choose fro
 # Brief, under 250 words in total
 Fill every part. Under "considered", list what you changed because of the client, one line each. Describe sizes and positions relative to each other and to the canvas, never in pixels. Use Google Fonts in normal fixed weights. List every readable line of text exactly, with numbers in full; list it twice if it appears twice. What it is, when and where must be easy to find.
 
+{voice}
+When the brief is complete, write one page: what the client asked for, and what will be different on the poster.
+
+# Facts
 Use only the client's facts. You may have one short line of your own, but it can't promise or claim anything.

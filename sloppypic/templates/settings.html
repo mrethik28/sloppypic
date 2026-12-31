@@ -57,20 +57,9 @@
       {% endif %}
       <button class="button" type="submit">Save model access</button>
     </form>
-    {% if google_enabled %}
-    {% if user.google_linked %}
-    <p class="hint">Google sign-in is connected.</p>
-    {% else %}
-    <a class="google-button" href="/auth/google">Connect Google</a>
-    <p class="hint">Use the Google account for {{ user.email }}.</p>
-    {% endif %}
-    {% endif %}
     <div class="settings-footer">
       <a href="/">Back to SloppyPic</a>
-      <form method="post" action="/logout">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button type="submit" class="button-link">Log out</button>
-      </form>
+      <a href="/profile">Your profile</a>
     </div>
   </div>
 </div>

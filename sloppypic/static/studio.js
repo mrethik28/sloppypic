@@ -1,611 +1,677 @@
 (() => {
   "use strict";
 
-  const PAUSE = 500; // between two messages that arrive together
   const CANVAS = 1080; // width of a poster in its own pixels
-  const STEPS = ["idea", "draw", "review"];
-  const NOTES = {
-    waiting: "Waiting for a turn",
-    idea: "Thinking of ideas",
-    draw: "Drawing",
-    review: "Checking the draft",
-    failed: "This poster did not finish",
-  };
   const DOING = {
-    intake: "Reading your request",
-    research: "Researching",
-    idea: "Thinking of ideas",
+    idea: "Thinking",
     facts: "Checking the facts",
     draw: "Drawing",
-    change: "Improving the draft",
-    stranger: "Asking what a passer-by would see",
-    review: "Checking the draft",
-    revise: "Changing the plan for you",
+    change: "Redrawing",
+    stranger: "Squinting from across the street",
+    review: "Taking a step back",
+    revise: "Thinking about your note",
   };
-  const $ = (id) => document.getElementById(id);
-  const root = $("studio");
-  const thread = $("thread");
-  const livePanel = $("live");
-  const status = $("status");
-  const notice = $("notice");
+  const STAGE = {
+    waiting: "Sharpening a pencil",
+    idea: "Thinking",
+    draw: "Drawing",
+    review: "Taking a step back",
+    failed: "Could not finish this one",
+  };
+  const ICONS = {
+    left: "M15 5l-7 7 7 7",
+    right: "M9 5l7 7-7 7",
+    down: "M6 9l6 6 6-6",
+    grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+    close: "M6 6l12 12M18 6L6 18",
+  };
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const icon = (name) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+  const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const root = $("#studio");
+  const wall = $("#wall");
+  const side = $("#side-top");
+  const thread = $("#thread");
+  const bar = $("#bar");
+  const note = $("#note");
+  const csrf = $('meta[name="csrf-token"]').content;
+  const title = document.title;
   const crew = new Map(
     [...document.querySelectorAll("template[data-designer]")].map((template) => [
       template.dataset.designer,
-      { name: template.dataset.name, face: () => template.content.firstElementChild.cloneNode(true) },
+      { ...template.dataset, face: template.innerHTML },
     ]),
   );
-  const easels = new Map();
+  const face = (id) => crew.get(id).face;
+
   let project = null;
-  let shown = 0;
-  let first = true;
-  let revealing = false;
-  const live = new Map(); // what each designer is writing at this moment
-  const rows = new Map(); // their rows under the conversation
+  let stream = null;
+  let focus = null; // the poster the client is looking at
+  let tagged = true; // the chat is about that poster
+  const live = new Map(); // what each designer is doing at this moment
+  const writing = new Map(); // pages that are not finished yet
+  const page = {}; // the open page of each book
+  const read = {}; // how many pages the client has seen
+  const draft = {}; // the draft the client chose to look at
+  const stopped = new Map(); // stops the pipeline has not confirmed yet
 
-  // Steering controls
-  const csrf = document.querySelector('meta[name="csrf-token"]').content;
-  const steer = $("steer");
-  const note = $("note");
-  const target = $("target");
-  let chosen = new Set(); // empty means everyone
-  let chosenByHand = false;
-  const pause = $("pause");
-  const steerError = $("steer-error");
-  const asked = new Map(); // designers told to stop or go, until the pipeline confirms it
+  // What the project says
 
-  const isRunning = () => ["queued", "running"].includes(project.status);
+  const team = () =>
+    project.team.length
+      ? project.team
+      : // Runs made before the designers could talk have no team record.
+        project.posters
+          .filter((poster) => crew.has(poster.name))
+          .map((poster) => ({ id: poster.name, stage: "done", pages: [], drafts: [], final: null }));
+  const member = (id) => team().find((one) => one.id === id);
+  const poster = (id) => project.posters.find((one) => one.name === id);
+  const isActive = (id) => project.working && !["done", "failed"].includes(member(id).stage);
+  const isStopped = (id) =>
+    stopped.has(id) ? stopped.get(id) : Boolean(id === "team" ? project.paused : member(id)?.paused);
 
-  function make(tag, className, text) {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    if (text) element.textContent = text;
-    return element;
+  function pagesOf(id) {
+    const done = member(id).pages;
+    const now = writing.get(id);
+    return now && now.after === done.length ? done.concat(now.pages) : done;
   }
 
-  function names(ids) {
-    const known = ids.filter((id) => crew.has(id)).map((id) => crew.get(id).name);
-    return known.length ? new Intl.ListFormat("en").format(known) : "everyone";
+  const lastDraft = (id) => member(id).drafts.length - 1;
+  const finalDraft = (id) => member(id).final ?? lastDraft(id);
+  function draftOf(id) {
+    return Math.min(draft[id] ?? (isActive(id) ? lastDraft(id) : finalDraft(id)), lastDraft(id));
   }
 
-  // Conversation
-
-  function bubble(line) {
-    if (line.who === "you") {
-      const box = make("div", "bubble you");
-      box.append(make("small", "", `To ${names([line.to].flat())}`));
-      if (line.text) box.append(make("p", "", line.text));
-      for (const item of line.items || []) box.append(make("p", "", item));
-      return box;
+  function file(id, index, kind) {
+    const finished = poster(id);
+    if (finished && (index < 0 || index === finalDraft(id))) {
+      return finished.files[kind] && `${finished.files[kind]}?${finished.stamp}`;
     }
-    const person = crew.get(line.who);
-    const row = make("div", `line ${person ? line.who : "note"}`);
-    if (person) row.append(person.face());
-    const box = make("div", "bubble");
-    if (person) box.append(make("p", "speaker", person.name));
-    if (line.title) box.append(make("p", "idea-title", line.title));
-    box.append(make("p", "", line.text));
-    if (line.items) {
-      const list = make("ul");
-      for (const item of line.items) list.append(make("li", "", item));
-      box.append(list);
-    }
-    if (line.colors) {
-      const list = make("ul", "swatches");
-      for (const color of line.colors) {
-        const item = make("li");
-        const chip = make("span", "chip");
-        chip.style.background = color.hex;
-        item.append(chip, make("span", "", color.job || color.hex));
-        list.append(item);
-      }
-      box.append(list);
-    }
-    if (line.draft) {
-      const image = make("img", "draft");
-      image.src = `${root.dataset.files}${line.who}/v${line.draft}.png`;
-      image.alt = `Draft ${line.draft} by ${person.name}`;
-      image.loading = "lazy";
-      box.append(image);
-    }
-    row.append(box);
-    return row;
+    return index < 0 ? "" : `${root.dataset.files}${id}/v${member(id).drafts[index].version}.${kind}`;
   }
 
-  function add(line, animate) {
-    const talk = thread.parentElement;
-    const atEnd = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 160;
-    const row = bubble(line);
-    if (thread.lastElementChild?.classList.contains(line.who)) row.classList.add("follow");
-    if (animate) row.classList.add("enter");
-    thread.append(row);
-    if (atEnd) talk.scrollTop = talk.scrollHeight;
+  function mood(id) {
+    if (!isActive(id)) return poster(id)?.title || STAGE.failed;
+    if (isStopped(id)) return "Stopped. Waiting for you.";
+    return DOING[live.get(id)?.step] || STAGE[member(id).stage];
   }
 
-  // New messages arrive in groups. They appear one by one, at reading speed.
-  function reveal() {
-    // The client's own note, and a designer's stop, must not wait behind older messages.
-    const urgent = project.messages.findLastIndex((line) => line.who === "you" || line.now);
-    while (shown <= urgent) {
-      add(project.messages[shown], true);
-      shown += 1;
-    }
-    if (shown >= project.messages.length) {
-      revealing = false;
-      return;
-    }
-    revealing = true;
-    add(project.messages[shown], true);
-    shown += 1;
-    window.setTimeout(reveal, PAUSE);
-  }
-
-  // Live output: one row for each designer at work, rewritten as the model writes
-
-  function follow(change) {
-    const talk = thread.parentElement;
-    const atEnd = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 160;
-    change();
-    if (atEnd) talk.scrollTop = talk.scrollHeight;
-  }
-
-  function liveRow(id) {
-    if (rows.has(id)) return rows.get(id);
-    const row = make("div", `line live-line ${id === "team" ? "note" : id}`);
-    if (id !== "team") row.append(crew.get(id).face());
-    const box = make("div", "bubble");
-    const head = make("p", "speaker");
-    const dots = make("span", "dots");
-    dots.append(make("i"), make("i"), make("i"));
-    head.append(make("span", "doing"), dots);
-    box.append(head, make("div", "live-text"));
-    row.append(box);
-    livePanel.append(row);
-    rows.set(id, row);
-    return row;
-  }
-
-  function showLive(id) {
+  function time(id) {
     const now = live.get(id);
-    if (!now) {
-      rows.get(id)?.remove();
-      rows.delete(id);
+    if (!now || isStopped(id)) return "";
+    const seconds = Math.max(0, Math.round((Date.now() - now.started) / 1000));
+    const clock = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+    return `${now.percent ? `about ${now.percent}%, ` : ""}${clock}`;
+  }
+
+  // The wall
+
+  let wallKey = "";
+
+  function sheet(id, big) {
+    const index = draftOf(id);
+    const image = file(id, index, "png");
+    const name = crew.get(id).name;
+    const number = index < 0 ? "" : `, draft ${index + 1}`;
+    const label = big ? `Chat about ${name}${number}` : `Look closer at ${name}'s poster`;
+    const redrawing = isActive(id) && index >= 0 && ["idea", "draw"].includes(member(id).stage);
+    const colors = (!image && member(id).colors) || [];
+    return `<button class="paper${redrawing ? " busy" : ""}" type="button" data-open="${id}" aria-label="${esc(label)}" style="view-transition-name:poster-${id}">
+      ${image ? `<img src="${esc(image)}" alt="${esc(member(id).title || name)}${number}">` : ""}
+      ${colors.length ? `<span class="palette">${colors.map((color) => `<i style="background:${esc(color)}"></i>`).join("")}</span>` : ""}
+    </button>`;
+  }
+
+  function card(id) {
+    return `<article class="poster" data-card="${id}"><div class="peek">${face(id)}</div>${sheet(id)}
+      <h2>${esc(crew.get(id).name)}</h2><p><span class="mood">${esc(mood(id))}</span> <span class="time"></span></p></article>`;
+  }
+
+  function drawWall() {
+    const members = team();
+    const blank = !members.length;
+    const key = JSON.stringify([
+      blank && [project.working, project.ready],
+      focus,
+      tagged,
+      members.map(({ id, stage, drafts, colors, title: name }) => [
+        id, stage, drafts, colors, name, draftOf(id), isActive(id), isStopped(id), poster(id)?.stamp, member(id).final, member(id).chosen,
+      ]),
+    ]);
+    if (key === wallKey) return;
+    wallKey = key;
+    wall.dataset.view = blank ? "blank" : focus ? "focus" : "all";
+    if (blank) {
+      const line = project.working && project.ready;
+      wall.innerHTML = `${line ? '<p class="slop-line"><span>No slop beyond this line</span></p>' : ""}
+        <div class="row" aria-hidden="true">${'<div class="paper"></div>'.repeat(3)}</div>`;
       return;
     }
-    const text = liveRow(id).querySelector(".live-text");
-    const parts = [];
-    for (const query of now.searches || []) parts.push(make("p", "search", `Looked up: ${query}`));
-    if (now.items?.length) {
-      const list = make("ul");
-      for (const item of now.items) list.append(make("li", "", item));
-      parts.push(list);
+    if (!focus) {
+      wall.innerHTML = `<div class="row">${members.map(({ id }) => card(id)).join("")}</div>`;
+      preview();
+      return;
     }
-    if (now.title) parts.push(make("p", "idea-title", now.title));
-    if (now.text) parts.push(make("p", "", now.text));
-    text.replaceChildren(...parts);
-  }
-
-  function clock(now) {
-    const seconds = Math.max(0, Math.round((Date.now() - now.started) / 1000));
-    return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
-  }
-
-  function tick() {
-    for (const [id, now] of live) {
-      const step = now.planning ? "Planning the drawing" : DOING[now.step];
-      const percent = now.percent ? `, about ${now.percent}%` : "";
-      const doing = `${step}${percent} · ${clock(now)}`;
-      const who = crew.get(id)?.name;
-      liveRow(id).querySelector(".doing").textContent = who ? `${who}: ${doing}` : doing;
-      const easel = easels.get(id);
-      if (easel) easel.querySelector(".easel-now").textContent = doing;
+    const id = focus;
+    const index = draftOf(id);
+    const count = member(id).drafts.length;
+    const from = member(id).drafts[index]?.from;
+    let caption = count ? `Draft ${index + 1} of ${count}` : isActive(id) ? "No draft yet" : "";
+    if (from) caption += `, made from draft ${from}`;
+    else if (!isActive(id) && count > 1 && index === finalDraft(id)) {
+      caption += member(id).chosen ? ", your choice" : ", the designer's choice";
     }
-    for (const [id, easel] of easels) {
-      if (!live.has(id)) easel.querySelector(".easel-now").textContent = "";
-    }
-  }
-
-  function takeLive(changes) {
-    follow(() => {
-      for (const [id, now] of Object.entries(changes)) {
-        if (!now) live.delete(id);
-        else {
-          const same = live.get(id)?.since === now.since;
-          // The page may have been opened in the middle of a step, so use its real start.
-          const started = same ? live.get(id).started : Math.min(Date.now(), now.since * 1000);
-          live.set(id, { ...now, started });
-        }
-        showLive(id);
-        preview(id);
-      }
-      tick();
-    });
+    const ready = poster(id) && !isActive(id);
+    const files = ["png", "pdf", "html"].filter((kind) => file(id, index, kind));
+    const name = member(id).title || poster(id)?.title || "poster";
+    wall.innerHTML = `
+      <section class="big" aria-label="${esc(crew.get(id).name)}'s poster">
+        <div class="big-top"><button class="plain" type="button" data-all>${icon("grid")} All posters</button>
+          <div class="actions">${ready ? `<a class="button" data-edit href="${esc(poster(id).edit_url)}">Edit</a>` : ""}
+          ${index >= 0 || ready ? `<details class="menu"><summary class="tool-dark">Download ${icon("down")}</summary><div>
+            ${files.map((kind) => `<a href="${esc(file(id, index, kind))}" download="${esc(name)}.${kind}">${kind.toUpperCase()}</a>`).join("")}</div></details>` : ""}</div></div>
+        <div class="big-paper">${sheet(id, true)}</div>
+        <div class="drafts">
+          ${count > 1 ? `<button class="round" type="button" data-step="-1" aria-label="Previous draft"${index ? "" : " disabled"}>${icon("left")}</button>` : ""}
+          <p>${esc(caption)}<span class="mood-line" data-card="${id}">${isActive(id) ? `<span class="mood">${esc(mood(id))}</span> <span class="time"></span>` : ""}</span></p>
+          ${count > 1 ? `<button class="round" type="button" data-step="1" aria-label="Next draft"${index < count - 1 ? "" : " disabled"}>${icon("right")}</button>` : ""}
+        </div>
+      </section>
+      <aside class="others" aria-label="The other posters">${members.filter((one) => one.id !== id).map((one) => card(one.id)).join("")}</aside>`;
+    preview();
   }
 
   // A drawing appears while its code is still being written. The frame runs no scripts. The
   // next look loads behind the current one, so the picture does not flash.
-  function preview(id) {
-    const sheet = easels.get(id)?.querySelector(".sheet");
-    if (!sheet) return;
-    const html = live.get(id)?.html;
-    if (!html) {
-      if (live.get(id)?.step !== "draw") delete sheet.dataset.live;
+  function preview() {
+    for (const [id, now] of live) {
+      const paper = wall.querySelector(`.paper[data-open="${id}"]`);
+      if (!paper || !now.html || paper.querySelector("iframe.next")) continue;
+      const frame = document.createElement("iframe");
+      frame.className = "next";
+      frame.setAttribute("sandbox", "");
+      frame.setAttribute("aria-hidden", "true");
+      frame.tabIndex = -1;
+      frame.style.transform = `scale(${paper.clientWidth / CANVAS})`;
+      frame.srcdoc = now.html;
+      frame.addEventListener("load", () => {
+        for (const old of paper.querySelectorAll("iframe")) if (old !== frame) old.remove();
+        frame.classList.remove("next");
+      });
+      paper.append(frame);
+    }
+  }
+  window.addEventListener("resize", () => {
+    for (const frame of wall.querySelectorAll("iframe")) {
+      frame.style.transform = `scale(${frame.parentElement.clientWidth / CANVAS})`;
+    }
+  });
+
+  // The sidebar: the host, then the team, then one designer's book
+
+  let sideKey = "";
+
+  const words = (text) =>
+    esc(text).replace(/\{(#[0-9a-f]{6})\}/gi, '<i class="swatch" style="background:$1"></i>');
+
+  function leafHtml(id, index) {
+    const one = pagesOf(id)[index];
+    if (!one) {
+      const { role, line } = crew.get(id);
+      return `<h3>${esc(role)}</h3><p>${esc(line)}</p>`;
+    }
+    const text = one.text.split(/\n+/).filter(Boolean);
+    return `<h3>${words(one.heading)}</h3>${text.map((part) => `<p>${words(part)}</p>`).join("")}`;
+  }
+
+  function overview() {
+    const references = project.references
+      .map((url, index) => `<img src="${esc(url)}" alt="Your reference image ${index + 1}">`)
+      .join("");
+    const people = team().length
+      ? team().map(({ id }) => {
+          const person = crew.get(id);
+          return `<button class="cover ${id}" type="button" data-open="${id}">${face(id)}<span><strong>${esc(person.name)}</strong><small>${words(pagesOf(id).at(-1)?.heading ?? person.line)}</small></span>${icon("right")}</button>`;
+        })
+      : [...crew.keys()].filter((id) => id !== "host").map((id) => {
+          const person = crew.get(id);
+          return `<div class="cover ${id}">${face(id)}<span><strong>${esc(person.name)}, ${esc(person.role.replace(/^The/, "the"))}</strong><small>${esc(person.line)}</small></span></div>`;
+        });
+    return `<div class="asked">${references}<p>${esc(project.request)}</p></div>
+      <form id="details" class="facts"><label for="details-text">For</label><input id="details-text" maxlength="1000" autocomplete="off" placeholder="Who and what is this for?" value="${esc(project.details)}"></form>
+      <div class="shelf">${people.join("")}</div>`;
+  }
+
+  function drawSide() {
+    if (project.working && !project.ready) {
+      drawHost();
       return;
     }
-    if (sheet.querySelector("iframe.next")) return;
-    sheet.dataset.live = "true";
-    const frame = make("iframe", "next");
-    frame.setAttribute("sandbox", "");
-    frame.setAttribute("aria-hidden", "true");
-    frame.tabIndex = -1;
-    frame.style.transform = `scale(${sheet.clientWidth / CANVAS})`;
-    frame.srcdoc = html;
-    frame.addEventListener("load", () => {
-      frame.classList.remove("next");
-      for (const old of [...sheet.children]) if (old !== frame) old.remove();
-    });
-    sheet.append(frame);
-  }
-
-  // Posters
-
-  function easelFor(id) {
-    if (easels.has(id)) return easels.get(id);
-    const element = $("easel").content.firstElementChild.cloneNode(true);
-    const person = crew.get(id);
-    element.classList.add(id);
-    element.querySelector(".easel-top").prepend(person.face());
-    element.querySelector("h2").textContent = person.name;
-    element.querySelector(".stop").addEventListener("click", () => {
-      chosen = new Set([id]);
-      chosenByHand = true;
-      if (!isPaused(id)) command("pause");
-      else showSteer();
-      note.focus();
-    });
-    $("easels").append(element);
-    easels.set(id, element);
-    return element;
-  }
-
-  function hang(sheet, url, alt, href) {
-    const old = sheet.querySelector("img");
-    if (old?.getAttribute("src") === url) return;
-    const image = make("img");
-    image.src = url;
-    image.alt = alt;
-    if (href) {
-      const link = make("a");
-      link.href = href;
-      link.append(image);
-      sheet.replaceChildren(link);
-    } else sheet.replaceChildren(image);
-  }
-
-  function drawEasel(member) {
-    const element = easelFor(member.id);
-    const poster = project.posters.find((p) => p.name === member.id);
-    const done = Boolean(poster);
-    const running = isRunning();
-    const stage = done ? "done" : running || member.stage === "failed" ? member.stage : "failed";
-    element.dataset.stage = stage;
-    element.classList.toggle("paused", running && isPaused(member.id));
-    const stop = element.querySelector(".stop");
-    stop.hidden = !running || !STEPS.includes(stage);
-    stop.textContent = isPaused(member.id) ? "Stopped. Tell me more" : "Stop and steer";
-    const title = poster?.title || member.title || "";
-    const styles = poster?.styles || member.styles || [];
-    element.querySelector(".easel-title strong").textContent = title;
-    element.querySelector(".easel-title span").textContent = styles.join(" + ");
-    const at = STEPS.indexOf(stage);
-    [...element.querySelectorAll(".steps li")].forEach((step, index) => {
-      step.classList.toggle("past", done || index < at);
-      if (index === at) step.setAttribute("aria-current", "step");
-      else step.removeAttribute("aria-current");
-    });
-    const sheet = element.querySelector(".sheet");
-    if (poster?.files.png) hang(sheet, poster.files.png, title, poster.files.png);
-    else if (sheet.dataset.live && member.draft === Number(sheet.dataset.draft || 0)) return;
-    else if (member.draft) {
-      sheet.dataset.draft = member.draft;
-      delete sheet.dataset.live;
-      const url = `${root.dataset.files}${member.id}/v${member.draft}.png`;
-      hang(sheet, url, `Draft ${member.draft}: ${title}`);
-    } else {
-      const words = sheet.querySelector(".sheet-note");
-      if (words) words.textContent = NOTES[stage] || "";
-      if (words && member.colors?.length && !sheet.querySelector(".palette")) {
-        // The plan is ready before the drawing: show its real title and colors.
-        const palette = make("div", "palette");
-        for (const color of member.colors) {
-          const stripe = make("i");
-          stripe.style.background = color;
-          palette.append(stripe);
-        }
-        sheet.append(palette);
+    if (!focus) {
+      const key = JSON.stringify(["all", project.details, team().map(({ id }) => [id, pagesOf(id).at(-1)?.heading])]);
+      if (key === sideKey || document.activeElement?.id === "details-text") return;
+      sideKey = key;
+      side.innerHTML = overview();
+      return;
+    }
+    const id = focus;
+    const count = pagesOf(id).length;
+    const seen = read[id] ?? 0;
+    // Follow new pages only while the reader is on the last one.
+    if (count > seen && (page[id] ?? 0) >= seen - 1) {
+      const from = page[id] ?? 0;
+      page[id] = count - 1;
+      read[id] = count;
+      if (seen && sideKey.startsWith(`["book","${id}"`)) {
+        turn(id, from, count - 1);
+        return;
       }
     }
-    const links = element.querySelector(".easel-links");
-    if (!poster || links.childElementCount) return;
-    const edit = make("a", "button", "Edit");
-    edit.href = poster.edit_url;
-    links.append(edit);
-    for (const kind of ["png", "pdf", "html"]) {
-      if (!poster.files[kind]) continue;
-      const link = make("a", "", kind.toUpperCase());
-      link.href = poster.files[kind];
-      link.download = `${title}.${kind}`;
-      links.append(link);
+    const index = Math.max(0, Math.min(page[id] ?? count - 1, count - 1));
+    const key = JSON.stringify(["book", id, index, count, leafHtml(id, index)]);
+    if (key === sideKey) return;
+    if (!sideKey.startsWith(`["book","${id}"`)) {
+      const person = crew.get(id);
+      side.innerHTML = `<section class="book ${id}" aria-label="${esc(person.name)}'s notebook">
+        <header>${face(id)}<h2>${esc(person.name)}<small>${esc(person.role)}</small></h2><button class="round light" type="button" data-all aria-label="Close the book">${icon("close")}</button></header>
+        <div class="leaves"><div class="leaf" tabindex="0"></div></div>
+        <footer><button class="round light" type="button" data-turn="-1" aria-label="Previous page">${icon("left")}</button><span class="folio"></span><button class="round light" type="button" data-turn="1" aria-label="Next page">${icon("right")}</button></footer></section>`;
     }
+    sideKey = key;
+    $(".leaf:not(.turning)", side).innerHTML = leafHtml(id, index);
+    const fresh = count > (read[id] ?? 0) ? ' <button class="fresh" type="button" data-turn="last">New page</button>' : "";
+    $(".folio", side).innerHTML = count ? `${index + 1} of ${count}${fresh}` : "";
+    // aria-disabled keeps the keyboard focus on the button at the first and last page.
+    $('[data-turn="-1"]', side).setAttribute("aria-disabled", index <= 0);
+    $('[data-turn="1"]', side).setAttribute("aria-disabled", index >= count - 1);
   }
 
-  // Steering
-
-  const said = (id) => (id === "team" ? project.paused : project.team.find((p) => p.id === id)?.paused);
-  const isPaused = (id) => (asked.has(id) ? asked.get(id) : Boolean(said(id)));
-  const reachable = () =>
-    project.team.filter((p) => !["done", "failed"].includes(p.stage)).map((p) => p.id);
-
-  // Before the team is chosen, a note can only go to everyone.
-  function receivers() {
-    const ids = reachable();
-    if (!project.team.length) return ["team"];
-    const picked = ids.filter((id) => chosen.has(id));
-    return picked.length ? picked : ids;
-  }
-
-  // "Storyteller, make it bigger" goes to the Storyteller only. A choice by hand wins.
-  function readNames() {
-    if (chosenByHand) return;
-    const text = note.value.toLowerCase();
-    const unclear = /\b(everyone|everybody|all of you|except|but not|other than)\b/.test(text);
-    const named = reachable().filter((id) => new RegExp(`\\b${id}(s|'s|’s)?\\b`).test(text));
-    chosen = new Set(unclear ? [] : named);
-  }
-
-  function pick(id) {
-    const ids = reachable();
-    const all = receivers().length === ids.length;
-    if (all && ids.length > 1) chosen = new Set([id]);
-    else if (chosen.has(id)) chosen.delete(id);
-    else chosen.add(id);
-    chosenByHand = chosen.size > 0;
-    showSteer();
-    note.focus();
-  }
-
-  function showSteer() {
-    steer.hidden = !isRunning() || project.questions.length > 0;
-    if (steer.hidden) return;
-    const ids = reachable();
-    if ([...target.children].map((face) => face.dataset.id).join() !== ids.join()) {
-      target.replaceChildren(
-        ...ids.map((id) => {
-          const face = make("button", `face ${id}`);
-          face.type = "button";
-          face.dataset.id = id;
-          face.title = crew.get(id).name;
-          face.setAttribute("aria-label", crew.get(id).name);
-          face.append(crew.get(id).face());
-          face.addEventListener("click", () => pick(id));
-          return face;
-        }),
-      );
+  function turn(id, from, to) {
+    page[id] = to;
+    const leaves = $(".leaves", side);
+    if (!leaves || calm()) {
+      drawSide();
+      return;
     }
-    const to = receivers();
-    const everyone = to[0] === "team" || (to.length === ids.length && to.length > 1);
-    for (const face of target.children) {
-      face.setAttribute("aria-pressed", String(to.includes(face.dataset.id)));
-    }
-    $("to").textContent = `To ${everyone ? "everyone" : names(to)}`;
-    const stopped = to.every(isPaused);
-    pause.textContent = stopped ? "Carry on" : "Stop";
-    note.placeholder = stopped ? "What should change?" : "Name a designer, or tell everyone";
-    $("say").disabled = !note.value.trim() || !to.length;
+    $(".turning", leaves)?.remove();
+    const flying = document.createElement("div");
+    const forward = to > from;
+    flying.className = `leaf turning ${forward ? "forward" : "back"}`;
+    flying.setAttribute("aria-hidden", "true");
+    flying.innerHTML = leafHtml(id, forward ? from : to);
+    const under = $(".leaf", leaves);
+    const before = under.innerHTML;
+    drawSide();
+    if (!forward) under.innerHTML = before; // the earlier page falls back on top of this one
+    flying.addEventListener("animationend", () => {
+      flying.remove();
+      if (!forward && focus === id) {
+        sideKey = `["book","${id}"`;
+        drawSide();
+      }
+    });
+    leaves.append(flying);
   }
 
-  async function command(action, text = "") {
-    const personas = receivers();
-    steerError.hidden = true;
-    for (const id of personas) asked.set(id, action === "pause");
-    project.team.forEach(drawEasel);
-    showSteer();
+  function goToPage(to) {
+    const id = focus;
+    const pages = pagesOf(id);
+    const from = page[id] ?? pages.length - 1;
+    const next = Math.max(0, Math.min(pages.length - 1, to));
+    if (next === from) return;
+    if (next === pages.length - 1) read[id] = pages.length;
+    if (Number.isInteger(pages[next].draft)) draft[id] = pages[next].draft;
+    turn(id, from, next);
+    render();
+  }
+
+  function goToDraft(index) {
+    const id = focus;
+    draft[id] = index;
+    tagged = true;
+    const pages = pagesOf(id);
+    const from = page[id] ?? pages.length - 1;
+    const to = pages.findLastIndex((one) => one.draft === index);
+    if (to >= 0 && to !== from) {
+      if (to === pages.length - 1) read[id] = pages.length;
+      turn(id, from, to);
+    }
+    render();
+  }
+
+  // Questions from the host
+
+  function drawHost() {
+    const key = JSON.stringify(["host", project.questions]);
+    if (key === sideKey) return;
+    sideKey = key;
+    if (!project.questions.length) {
+      side.innerHTML = `<div class="host-face">${face("host")}</div><p class="host-says">Reading your request</p>`;
+      return;
+    }
+    const fields = project.questions.map(({ question, options }, number) => `<fieldset><legend>${esc(question)}</legend>
+      <div class="options">${options.map((option) => `<label><input type="radio" name="option-${number}" value="${esc(option)}"><span>${esc(option)}</span></label>`).join("")}</div>
+      <input type="text" name="text-${number}" maxlength="300" autocomplete="off" aria-label="${esc(question)}" placeholder="${options.length ? "Or write your own" : "Write your answer"}"></fieldset>`);
+    side.innerHTML = `<div class="host-face">${face("host")}</div><form id="questions" class="questions">
+      <h2>Before you get started</h2>${fields.join("")}
+      <div class="question-actions"><button class="button">Start the posters</button><button class="skip" type="button" data-skip>Skip and start</button></div>
+      <p class="hint">Without an answer, the designers start after 5 minutes.</p></form>`;
+  }
+
+  async function answer(form, skip) {
+    const data = new FormData(form);
+    const answers = {};
+    project.questions.forEach((_, number) => {
+      const text = (data.get(`text-${number}`) || data.get(`option-${number}`) || "").trim();
+      if (text && !skip) answers[number] = text;
+    });
+    const buttons = form.querySelectorAll("button");
+    buttons.forEach((button) => (button.disabled = true));
+    if (!(await post("/answers", { answers }))) buttons.forEach((button) => (button.disabled = false));
+  }
+
+  // The chat
+
+  let threadKey = "";
+  const room = () => (focus && tagged ? focus : "");
+
+  function drawChat() {
+    const id = room();
+    const open = !project.working || project.ready;
+    bar.hidden = thread.hidden = !open;
+    if (!open) return;
+    const lines = project.chat.filter((line) => line.to === id);
+    const waiting = project.answering && lines.at(-1)?.who === "you";
+    const key = JSON.stringify([id, lines, waiting, team().length]);
+    if (key !== threadKey) {
+      threadKey = key;
+      const about = (line) => {
+        const index = id ? member(id).drafts.findIndex((one) => one.version === line.about) : -1;
+        return index < 0 ? "" : `<small>Draft ${index + 1}</small>`;
+      };
+      const choices = (line) => {
+        const all = team().map((one) => one.id);
+        const some = all.map((one) => [one, crew.get(one).name]);
+        const everyone = [all.join(" ") || "team", all.length ? "Everyone" : "Tell the designers"];
+        return `<div class="choices">${[...some, everyone, ["", "Nobody"]].map(([who, name]) => `<button type="button" data-ask="${esc(line.id)}" data-who="${who}">${esc(name)}</button>`).join("")}</div>`;
+      };
+      thread.innerHTML = lines
+        .map((line) =>
+          line.who === "you"
+            ? `<p class="msg you">${about(line)}${esc(line.text)}</p>`
+            : `<div class="msg">${crew.has(line.who) ? face(line.who) : ""}<div><p>${esc(line.text)}</p>${line.offer ? choices(line) : ""}</div></div>`,
+        )
+        .join("");
+      if (waiting) {
+        thread.insertAdjacentHTML("beforeend", `<div class="msg">${id ? face(id) : ""}<span class="dots" role="img" aria-label="Writing an answer"><i></i><i></i><i></i></span></div>`);
+      }
+      thread.scrollTop = thread.scrollHeight;
+    }
+    const tag = $("#tag");
+    tag.hidden = !id;
+    if (id) {
+      const index = draftOf(id);
+      const image = file(id, index, "png");
+      const picture = $("img", tag);
+      picture.hidden = !image;
+      if (image && picture.getAttribute("src") !== image) picture.src = image;
+      $("#tag-text").textContent = `${crew.get(id).name}${index < 0 ? "" : `, draft ${index + 1}`}`;
+    }
+    note.placeholder = id ? `Ask ${crew.get(id).name}, or change this poster` : "Ask or say anything";
+    const active = stoppable();
+    const stop = $("#stop");
+    stop.hidden = !active.length;
+    stop.textContent = active.every(isStopped) ? "Carry on" : "Stop";
+    $("#send").disabled = !note.value.trim() || project.answering;
+  }
+
+  function stoppable() {
+    if (!project.working) return [];
+    if (!team().length) return ["team"];
+    return (focus ? [focus] : team().map((one) => one.id)).filter(isActive);
+  }
+
+  async function post(path, body, method = "POST") {
+    const notice = $("#notice");
+    notice.hidden = true;
     try {
-      const response = await fetch(`${root.dataset.url}/steer`, {
-        method: "POST",
+      const response = await fetch(`${root.dataset.url}${path}`, {
+        method,
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ personas, action, text }),
+        body: JSON.stringify(body),
       });
       if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(typeof body.detail === "string" ? body.detail : "The note was not sent.");
+        const data = await response.json().catch(() => ({}));
+        throw new Error(typeof data.detail === "string" ? data.detail : "That did not work. Please try again.");
       }
+      connect();
       return true;
     } catch (error) {
-      asked.clear();
-      steerError.textContent = error.message;
-      steerError.hidden = false;
+      notice.textContent = error.message;
+      notice.hidden = false;
       return false;
     }
   }
 
-  function settle() {
-    // Once the pipeline reports the same state, its word counts again.
-    for (const [id, paused] of asked) {
-      const member = project.team.find((p) => p.id === id);
-      const over = member && ["done", "failed"].includes(member.stage);
-      if (over || (id === "team" && project.team.length) || Boolean(said(id)) === paused) {
-        asked.delete(id);
+  async function send() {
+    const text = note.value.trim();
+    if (!text || project.answering) return;
+    const to = room();
+    const about = to ? member(to).drafts[draftOf(to)]?.version || 0 : 0;
+    project.chat.push({ id: "", who: "you", to, text, about });
+    project.answering = true;
+    note.value = "";
+    grow();
+    drawChat();
+    if (await post("/chat", { text, to, about })) {
+      delete draft[to]; // show the new draft when it comes
+      return;
+    }
+    project.chat.pop();
+    project.answering = false;
+    note.value = text;
+    grow();
+    drawChat();
+  }
+
+  function grow() {
+    note.style.height = "auto";
+    note.style.height = `${note.scrollHeight}px`;
+    $("#send").disabled = !note.value.trim() || project?.answering;
+  }
+
+  // Actions
+
+  function glide(change) {
+    if (document.startViewTransition && !calm()) document.startViewTransition(change);
+    else change();
+  }
+
+  function open(id) {
+    glide(() => {
+      if (focus !== id) {
+        sideKey = "";
+        focus = id;
+        const count = pagesOf(id).length;
+        if (page[id] === undefined || page[id] >= (read[id] ?? 0) - 1) {
+          page[id] = Math.max(0, count - 1);
+          read[id] = count;
+        }
       }
+      tagged = true;
+      render();
+    });
+  }
+
+  function close() {
+    const id = focus;
+    if (!id) return;
+    glide(() => {
+      focus = null;
+      sideKey = "";
+      render();
+      wall.querySelector(`[data-open="${id}"]`)?.focus();
+    });
+  }
+
+  async function stop() {
+    const personas = stoppable();
+    const pause = !personas.every(isStopped);
+    for (const id of personas) stopped.set(id, pause);
+    render();
+    if (pause) note.focus();
+    if (!(await post("/steer", { personas, action: pause ? "pause" : "resume" }))) {
+      stopped.clear();
+      render();
     }
   }
 
-  steer.addEventListener("submit", async (event) => {
+  root.addEventListener("click", async (event) => {
+    const button = event.target.closest("button, a");
+    if (!button) return;
+    const { dataset } = button;
+    if (dataset.open) open(dataset.open);
+    else if ("all" in dataset) close();
+    else if (dataset.step) {
+      goToDraft(draftOf(focus) + Number(dataset.step));
+      ($(`[data-step="${dataset.step}"]:not(:disabled)`) ?? $("[data-step]:not(:disabled)"))?.focus();
+    } else if (dataset.turn) {
+      goToPage(dataset.turn === "last" ? Infinity : (page[focus] ?? 0) + Number(dataset.turn));
+    } else if (button.id === "untag") {
+      tagged = false;
+      render();
+      note.focus();
+    } else if (button.id === "stop") stop();
+    else if ("skip" in dataset) answer($("#questions"), true);
+    else if (dataset.ask) {
+      const buttons = button.parentElement.querySelectorAll("button");
+      buttons.forEach((one) => (one.disabled = true));
+      const personas = dataset.who.split(" ").filter(Boolean);
+      if (!(await post(`/chat/${dataset.ask}`, { personas }))) buttons.forEach((one) => (one.disabled = false));
+    } else if ("edit" in dataset) {
+      const index = draftOf(focus);
+      if (index < 0 || index === finalDraft(focus)) return;
+      // The editor opens the finished poster, so this draft has to become it first.
+      event.preventDefault();
+      const { version } = member(focus).drafts[index];
+      if (await post(`/posters/${focus}/final`, { version })) location.href = button.href;
+    }
+  });
+  root.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const text = note.value.trim();
-    if (!text) return;
-    note.value = "";
-    if (!(await command("say", text))) note.value = text;
-    else if (!chosenByHand) chosen = new Set();
-    showSteer();
+    if (event.target === bar) send();
+    else if (event.target.id === "questions") answer(event.target, false);
+    else if (event.target.id === "details") $("#details-text").blur();
   });
-  pause.addEventListener("click", () => {
-    const stopped = receivers().every(isPaused);
-    command(stopped ? "resume" : "pause");
-    if (!stopped) note.focus();
+  root.addEventListener("change", async (event) => {
+    if (event.target.id === "details-text") {
+      project.details = event.target.value.trim();
+      await post("/details", { text: project.details }, "PUT");
+    }
   });
-  note.addEventListener("input", () => {
-    note.style.height = "auto";
-    note.style.height = `${note.scrollHeight}px`;
-    readNames();
-    showSteer();
+  root.addEventListener("input", (event) => {
+    if (event.target === note) grow();
+    const group = event.target.closest(".questions fieldset");
+    if (!group) return;
+    if (event.target.type === "radio") $('[type="text"]', group).value = "";
+    else if (event.target.value) group.querySelectorAll(":checked").forEach((radio) => (radio.checked = false));
   });
   note.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || matchMedia("(pointer: coarse)").matches) return;
     if (event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (!event.repeat) steer.requestSubmit();
+    if (!event.repeat) send();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("details.menu[open]")) close();
+    if (!focus || !/^Arrow(Left|Right)$/.test(event.key) || event.target.matches("input, textarea")) return;
+    goToPage((page[focus] ?? 0) + (event.key === "ArrowRight" ? 1 : -1));
   });
 
-  // Questions from the host
+  // Updates
 
-  const form = $("questions");
-  const title = document.title;
-
-  function showQuestions() {
-    const open = isRunning() ? project.questions : [];
-    const key = JSON.stringify(open);
-    if (form.dataset.key === key) return;
-    form.dataset.key = key;
-    form.hidden = !open.length;
-    document.title = open.length ? `Question for you · ${title}` : title;
-    if (!open.length) {
-      form.replaceChildren();
-      return;
+  function tick() {
+    if (!project) return;
+    for (const element of root.querySelectorAll("[data-card]")) {
+      const id = element.dataset.card;
+      const words = $(".mood", element);
+      if (!words) continue;
+      const now = mood(id);
+      if (words.textContent !== now) words.textContent = now;
+      const clock = isActive(id) ? time(id) : "";
+      $(".time", element).textContent = clock && `· ${clock}`;
     }
-    const parts = open.map((question, number) => {
-      const group = make("fieldset");
-      group.append(make("legend", "", question.question));
-      const other = make("input");
-      other.type = "text";
-      other.name = `text-${number}`;
-      other.maxLength = 300;
-      other.autocomplete = "off";
-      other.placeholder = question.options.length ? "Or write your own" : "Write your answer";
-      other.setAttribute("aria-label", question.question);
-      const options = make("div", "options");
-      for (const option of question.options) {
-        const label = make("label");
-        const radio = make("input");
-        radio.type = "radio";
-        radio.name = `option-${number}`;
-        radio.value = option;
-        radio.addEventListener("change", () => (other.value = ""));
-        label.append(radio, make("span", "", option));
-        options.append(label);
-      }
-      other.addEventListener("input", () => {
-        const picked = group.querySelector("input:checked");
-        if (picked && other.value) picked.checked = false;
-      });
-      group.append(options, other);
-      return group;
-    });
-    const go = make("button", "button", "Start the posters");
-    const skip = make("button", "skip", "Skip and start");
-    skip.type = "button";
-    skip.addEventListener("click", () => sendAnswers({}));
-    const actions = make("div", "question-actions");
-    actions.append(go, skip);
-    const wait = make("p", "hint", "Without an answer, the designers start after 5 minutes.");
-    form.replaceChildren(...parts, actions, wait);
+    const count = team().length;
+    const ready = team().filter(({ id }) => poster(id) && !isActive(id)).length;
+    let text = "";
+    if (project.status === "queued") text = "The studio is opening";
+    else if (project.working && project.questions.length) text = "The Host has a question";
+    else if (project.working && !count) text = `Warming up${live.has("team") ? `, ${time("team")}` : ""}`;
+    else if (count) text = `${ready} of ${count} ready`;
+    const status = $("#status");
+    if (status.textContent !== text) status.textContent = text;
+    document.title = project.questions.length && project.working ? `Question for you · ${title}` : title;
   }
-
-  async function sendAnswers(answers) {
-    const buttons = form.querySelectorAll("button");
-    buttons.forEach((button) => (button.disabled = true));
-    form.querySelector(".notice")?.remove();
-    try {
-      const response = await fetch(`${root.dataset.url}/answers`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-        body: JSON.stringify({ answers }),
-      });
-      if (response.ok) return;
-      const body = await response.json().catch(() => ({}));
-      throw new Error(typeof body.detail === "string" ? body.detail : "Your answers were not sent.");
-    } catch (error) {
-      const problem = make("p", "notice", error.message);
-      problem.setAttribute("role", "alert");
-      form.append(problem);
-      buttons.forEach((button) => (button.disabled = false));
-    }
-  }
-
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const data = new FormData(form);
-    const answers = {};
-    project.questions.forEach((_, number) => {
-      const answer = (data.get(`text-${number}`) || data.get(`option-${number}`) || "").trim();
-      if (answer) answers[number] = answer;
-    });
-    sendAnswers(answers);
-  });
 
   function render() {
-    const running = isRunning();
-    showQuestions();
-    settle();
-    showSteer();
-    root.dataset.status = project.status;
-    // Posters made before the designers could talk have no team record.
-    const team = project.team.length
-      ? project.team
-      : project.posters.map((p) => ({ id: p.name, stage: "done" })).filter((p) => crew.has(p.id));
-    if (team.length || !running) {
-      document.querySelectorAll(".blank-easel").forEach((blank) => blank.remove());
-    }
-    team.forEach(drawEasel);
-    const ready = project.posters.length;
-    if (project.status === "queued") status.textContent = "The designers are coming in…";
-    else if (!running) status.textContent = ready ? `${ready} of ${team.length} posters ready` : "";
-    else if (project.questions.length) status.textContent = "The Host has a question for you.";
-    else if (!project.messages.length) status.textContent = "The Host is reading your request.";
-    else if (!team.length) status.textContent = "Research comes first: wordplay, symbols and clichés.";
-    else status.textContent = `${ready} of ${team.length} posters ready. You can leave and come back.`;
-    const problem =
-      project.error || (!running && !ready ? "The job finished without a complete poster." : "");
-    notice.hidden = !problem;
-    notice.textContent = problem;
-    if (first) {
-      first = false;
-      for (const line of project.messages) add(line, false);
-      shown = project.messages.length;
-    }
-    if (!revealing) reveal();
-    if (running) return;
-    live.clear();
-    [...rows.keys()].forEach(showLive);
+    if (focus && !member(focus)) focus = null;
+    drawWall();
+    drawSide();
+    drawChat();
     tick();
+    root.dataset.working = project.working;
+    const problem = project.error || (!project.working && !project.posters.length ? "The job finished without a poster." : "");
+    $("#problem").hidden = !problem;
+    $("#problem").textContent = problem;
   }
 
-  // The browser reconnects by itself after a lost connection. The server then starts over,
-  // so old live rows go away first.
-  const stream = new EventSource(`${root.dataset.url}/stream`);
-  stream.addEventListener("open", () => {
-    for (const id of [...live.keys()]) {
-      live.delete(id);
-      showLive(id);
+  function takeLive(changes) {
+    for (const [id, now] of Object.entries(changes)) {
+      if (!now) {
+        live.delete(id);
+        continue;
+      }
+      const same = live.get(id)?.since === now.since;
+      // The page may have been opened in the middle of a step, so use its real start.
+      const started = same ? live.get(id).started : Math.min(Date.now(), now.since * 1000);
+      live.set(id, { ...now, started });
+      if (now.pages?.length && member(id)) writing.set(id, { after: member(id).pages.length, pages: now.pages });
     }
-  });
-  stream.addEventListener("project", (event) => {
-    project = JSON.parse(event.data);
-    follow(render);
-    if (!isRunning()) stream.close();
-  });
-  stream.addEventListener("live", (event) => takeLive(JSON.parse(event.data)));
-  stream.addEventListener("error", () => {
-    if (!project || isRunning()) status.textContent = "Connection lost. Trying again.";
-  });
+    if (project) render();
+    preview();
+  }
+
+  function takeProject(next) {
+    project = next;
+    // Once the pipeline reports the same state, its word counts again.
+    for (const [id, paused] of stopped) {
+      const said = id === "team" ? project.paused : project.team.find((one) => one.id === id)?.paused;
+      if (!project.working || (id === "team" && project.team.length) || Boolean(said) === paused) stopped.delete(id);
+    }
+    if (!project.working) {
+      live.clear();
+      writing.clear();
+    }
+    render();
+  }
+
+  // The server ends the connection when nothing is going on. A new message opens it again.
+  function connect() {
+    if (stream && stream.readyState !== EventSource.CLOSED) return;
+    stream = new EventSource(`${root.dataset.url}/stream`);
+    stream.addEventListener("open", () => live.clear());
+    stream.addEventListener("project", (event) => {
+      takeProject(JSON.parse(event.data));
+      if (!project.working && !project.answering) stream.close();
+    });
+    stream.addEventListener("live", (event) => takeLive(JSON.parse(event.data)));
+    stream.addEventListener("error", () => {
+      $("#status").textContent = "Connection lost. Trying again.";
+    });
+  }
+
+  connect();
   window.setInterval(tick, 1000);
 })();

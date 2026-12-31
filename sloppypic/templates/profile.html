@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_personas.html" import avatar %}
+{% block title %}Your profile · SloppyPic{% endblock %}
+{% block content %}
+<section class="profile">
+  <span class="me" aria-hidden="true">{{ user.display_name[:1] | upper }}</span>
+  <div>
+    <h1>{{ user.display_name }}</h1>
+    <p>{{ user.email }}</p>
+    {% if google_enabled and user.google_linked %}<p class="hint">Google sign-in is connected.</p>{% endif %}
+  </div>
+  <div class="profile-links">
+    {% if google_enabled and not user.google_linked %}<a class="tool-dark" href="/auth/google">Connect Google</a>{% endif %}
+    <a class="tool-dark" href="/settings">Model access</a>
+  </div>
+</section>
+<section id="posters" class="wall" aria-labelledby="wall-title">
+  <h2 id="wall-title">Your posters</h2>
+  {% if projects %}{% include "_projects.html" %}
+  {% else %}<p class="none">Nothing on the wall yet. <a href="/">Make your first poster</a></p>{% endif %}
+</section>
+{% endblock %}

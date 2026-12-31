@@ -24,11 +24,11 @@ The prompts are in `prompts/`. `examples/jazz/` is the first hand-run test.
 SLOPPYPIC_ENV=development uv run uvicorn sloppypic.web:create_app --factory --reload
 ```
 
-Open http://127.0.0.1:8000 and create an account. Describe the poster in the chat bar, paste or drop reference images, and choose an audience and an art style if you want. The Host first asks up to three questions if something important is missing, such as the audience or the start time. You can skip them. While the posters are made, you see the research, ideas and drawings as they are written. You can stop a designer at any time and tell them what to change. Name designers in a note, or select their faces, to leave the others alone. A stopped designer carries on after 3 minutes. Finished posters open in a direct-manipulation editor. Projects and account data are stored in `sloppypic.db`. The application secret is stored beside it in `secret.key`; back up both files together.
+Open http://127.0.0.1:8000 and create an account. Describe the poster in the chat bar, paste or drop reference images, and choose an audience and an art style if you want. The Host first asks up to three questions if something important is missing, such as the audience or the start time. You can skip them. While the posters are made, each designer writes a small book about their poster and you see the drawing appear. Select a poster to open its book, look through its drafts and chat with its designer about the draft in view. A question gets an answer. A wish becomes a new draft, made from the one you are looking at, and older drafts stay. Without a poster in the chat bar you can talk in general; the app then asks whose poster to change. You can stop a designer at any time; without a word from you, they carry on after 3 minutes. Finished posters open in a direct-manipulation editor. Projects and account data are stored in `sloppypic.db`. The application secret is stored beside it in `secret.key`; back up both files together.
 
 For a deployed server, omit `SLOPPYPIC_ENV=development`, use HTTPS, and set `SLOPPYPIC_SECRET_KEY` to a long random value. Secure cookies are enabled outside development and test environments.
 
-Each user can choose Claude, Codex or OpenCode in **Settings**. Claude subscription jobs use the logged-in `claude` CLI. Codex and OpenCode subscription jobs use providers logged in through OMP. A user can instead save an API key; it is encrypted in SQLite and passed only to that user's job subprocess. Set `SLOPPYPIC_MODEL` in a custom launch environment to override the default OMP model.
+Each user can choose Claude, Codex or OpenCode under **Model access** in the account menu. Claude subscription jobs use the logged-in `claude` CLI. Codex and OpenCode subscription jobs use providers logged in through OMP. A user can instead save an API key; it is encrypted in SQLite and passed only to that user's job subprocess. Set `SLOPPYPIC_MODEL` in a custom launch environment to override the default OMP model.
 
 External asset search and an asset library are not part of this version.
 ## Google sign-in
@@ -39,7 +39,7 @@ Create a Web OAuth client in Google Cloud Console and register this callback:
 https://YOUR_DOMAIN/auth/google/callback
 ```
 
-Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server environment. Google sign-in uses Authorization Code with PKCE, signed one-time state, nonce and verified ID tokens. To add Google to an existing password account, sign in with the password and select **Connect Google** in Settings. Google sign-in does not link accounts automatically, because registration does not verify email addresses.
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server environment. Google sign-in uses Authorization Code with PKCE, signed one-time state, nonce and verified ID tokens. To add Google to an existing password account, sign in with the password and select **Connect Google** in your profile. Google sign-in does not link accounts automatically, because registration does not verify email addresses.
 
 For a hosted bring-your-own-key deployment, set `SLOPPYPIC_BYOK_ONLY=1`. This removes subscription access and prevents jobs from using subscriptions installed on the server.
 

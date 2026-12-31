@@ -64,17 +64,7 @@
 {% if projects %}
 <section class="wall" aria-labelledby="wall-title">
   <h2 id="wall-title">Your posters</h2>
-  <div class="projects">
-    {% for project in projects %}
-    <a class="project" href="/projects/{{ project.id }}">
-      <span class="project-posters">
-        {% for poster in project.posters[:3] if poster.files.png %}<img src="{{ poster.files.png }}" alt="" loading="lazy">{% else %}<span class="blank">{{ {"queued": "In the queue", "running": "Designers at work", "failed": "Did not finish"}.get(project.status, "No posters") }}</span>{% endfor %}
-      </span>
-      <strong>{{ project.request }}</strong>
-      <small>{{ project.created_at[:10] }}{% if project.status == "running" %} · in progress{% elif project.status == "failed" %} · failed{% endif %}</small>
-    </a>
-    {% endfor %}
-  </div>
+  {% include "_projects.html" %}
 </section>
 {% else %}
 <section class="wall" aria-labelledby="wall-title">
@@ -84,4 +74,12 @@
   </div>
 </section>
 {% endif %}
+<section class="wall studio-people" aria-labelledby="people-title">
+  <h2 id="people-title">Who draws your posters</h2>
+  <ul class="people">
+    {% for designer in designers %}
+    <li class="{{ designer.id }}">{{ avatar(designer.id) }}<div><strong>{{ designer.name }}</strong><small>{{ designer.role }}</small><p>{{ designer.line }}</p></div></li>
+    {% endfor %}
+  </ul>
+</section>
 {% endblock %}
